@@ -2,6 +2,7 @@ import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/re
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { PublicReportWorkspace } from '@/components/PublicReportWorkspace'
 import type { PublicRepositoryBundle } from '@/lib/report/bundle-contract'
+import type { LocalPublicRepositoryBundle } from '@/lib/report/local-revision'
 import type { RepositoryReport } from '@/lib/report/contract'
 import { buildRepositoryReport } from '@/lib/report/build'
 import { buildRuleFeedback } from '@/lib/report/rules'
@@ -43,7 +44,7 @@ function multiContributorBundle() {
   return bundle
 }
 
-function mockBundle(bundle: PublicRepositoryBundle) {
+function mockBundle(bundle: LocalPublicRepositoryBundle) {
   const fetchMock = vi.fn().mockResolvedValue({ok:true,json:async()=>bundle})
   vi.stubGlobal('fetch', fetchMock)
   return fetchMock
@@ -108,6 +109,46 @@ describe('PublicReportWorkspace', () => {
     expect(request).not.toHaveProperty('githubUsername')
     expect(request).not.toHaveProperty('commitEmails')
     expect(request).toMatchObject({branch:'main',period:{timezone:'Pacific/Auckland',startAt:'2026-08-23T12:00:00.000Z',endAt:'2026-10-22T11:00:00.000Z'}})
+    expect(screen.getByText(/Branch observed at analysis time · Submission version unverified/)).toBeTruthy()
+  })
+
+  it('labels and exports a reviewer-supplied commit separately from a branch observation', async () => {
+    const bundle = bundleFromReport(buildRepositoryReport(skyHopInput()))
+    bundle.context.repository.branch = 'jam/review'
+    const {sha} = bundle.context.snapshot
+    const fetchMock = mockBundle({...bundle, revisionSource:'reviewer_selected_commit'})
+    const createUrl = vi.fn().mockReturnValue('blob:report')
+    vi.stubGlobal('URL', class extends URL {static createObjectURL = createUrl; static revokeObjectURL = vi.fn()})
+    vi.spyOn(HTMLAnchorElement.prototype,'click').mockImplementation(() => {})
+    render(<PublicReportWorkspace />)
+    fireEvent.change(screen.getByLabelText('Public GitHub repository'), {target:{value:bundle.context.repository.url}})
+    fireEvent.change(screen.getByLabelText('Exact commit SHA (optional)'), {target:{value:sha.toUpperCase()}})
+    fireEvent.change(screen.getByLabelText('Branch'), {target:{value:'jam/review'}})
+    fireEvent.click(screen.getByRole('button',{name:'Analyze public repository'}))
+    await screen.findByText(/Report summary · Reviewer-supplied commit/)
+    const request = JSON.parse(fetchMock.mock.calls[0][1].body)
+    expect(request.commitSha).toBe(sha)
+    expect(request.branch).toBe('jam/review')
+    expect(screen.getByText(/Submission version unverified/)).toBeTruthy()
+    expect(screen.getByRole('link',{name:`${sha.slice(0,12)} ↗`}).getAttribute('href')).toBe(`${bundle.context.repository.url}/commit/${sha}`)
+    fireEvent.click(screen.getByRole('button',{name:'View evidence'}))
+    expect(screen.getByText(/Report evidence · Reviewer-supplied commit/)).toBeTruthy()
+    expect(screen.getByText(/Reachable from jam\/review when analyzed/)).toBeTruthy()
+    fireEvent.click(screen.getByRole('button',{name:'Download report JSON'}))
+    const blob = createUrl.mock.calls[0][0] as Blob
+    const exported = JSON.parse(await new Promise<string>((resolve, reject) => {const reader = new FileReader(); reader.onload = () => resolve(String(reader.result)); reader.onerror = reject; reader.readAsText(blob)}))
+    expect(exported).toMatchObject({revisionSource:'reviewer_selected_commit',context:{snapshot:{sha,kind:'analysis_time'}}})
+  })
+
+  it('rejects a branch report returned for a requested exact commit', async () => {
+    const bundle = bundleFromReport(buildRepositoryReport(skyHopInput()))
+    mockBundle(bundle)
+    render(<PublicReportWorkspace />)
+    fireEvent.change(screen.getByLabelText('Public GitHub repository'), {target:{value:bundle.context.repository.url}})
+    fireEvent.change(screen.getByLabelText('Exact commit SHA (optional)'), {target:{value:bundle.context.snapshot.sha}})
+    fireEvent.click(screen.getByRole('button',{name:'Analyze public repository'}))
+    expect((await screen.findByRole('alert')).textContent).toContain('The report does not match the selected revision.')
+    expect(screen.queryByRole('heading',{name:'Workflow findings'})).toBeNull()
   })
 
   it('never autofills an owner and preserves an explicitly entered username', () => {

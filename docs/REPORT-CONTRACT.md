@@ -98,3 +98,7 @@ Collection runs once per analysis. Eligible evidence is partitioned: each includ
 GitHub account type metadata labels users/bots when available; this does not verify who operated the account. Bots are visible and included unless an explicit exclusion removes them; repository totals must not be described as human/student-only work. Missing/conflicting account metadata remains unknown.
 
 Teacher edits are a consumer-owned map keyed by scope. Switching scope, summary or evidence preserves them; explicit restore changes only that scope; a new analysis gets a new edit map. JSON export retains the complete bundle and keyed edits regardless of visible scope. No AI generation is required for this contract.
+
+### Local reviewer-selected commit
+
+The development-only `/api/reports/repository` form has a separate request and response schema that can accept a full `commitSha` and annotate the result with `revisionSource: "reviewer_selected_commit"`. Its snapshot stays `analysis_time`. The collector checks that the SHA equals or is an ancestor of the requested branch head, using the repository’s default branch when no branch is supplied. `repository.branch` identifies that branch. The history must start at the supplied SHA. A verified submission-time claim requires a trusted entry receipt. This optional field is outside the strict contributor bundle contract used by the saved report service and Pika. See [local public reports](PUBLIC-REPORTS.md#contributor-aware-report-flow).
