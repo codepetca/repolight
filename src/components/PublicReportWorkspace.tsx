@@ -1,7 +1,8 @@
 'use client'
 
 import { useEffect, useRef, useState, type ChangeEventHandler, type FormEvent } from 'react'
-import { publicRepositoryBundleSchema, publicRepositoryRequestSchema, type PublicRepositoryBundle, type ReportContext, type ScopeFacts, type ScopeRuleFeedback, type PublicRepositoryRequest } from '@/lib/report/bundle-contract'
+import { publicRepositoryBundleSchema, type PublicRepositoryBundle, type ReportContext, type ScopeFacts, type ScopeRuleFeedback, type PublicRepositoryRequest } from '@/lib/report/bundle-contract'
+import { localPublicRepositoryBundleSchema, localPublicRepositoryRequestSchema, type LocalPublicRepositoryBundle } from '@/lib/report/local-revision'
 import { periodFromDates } from '@/lib/report/public'
 import { formatDayInZone } from '@/lib/engine/time'
 import { ReportInterpretation, type SavedInterpretationSource } from './ReportInterpretation'
@@ -22,7 +23,7 @@ export interface PublicReportWorkspaceProps {
 }
 
 export function PublicReportWorkspace({initialBundle, initialTeacherEdits = {}, analyzeRepository, saveFeedback, savedInterpretation}: PublicReportWorkspaceProps = {}) {
-  const [bundle, setBundle] = useState<PublicRepositoryBundle | null>(initialBundle || null)
+  const [bundle, setBundle] = useState<LocalPublicRepositoryBundle | null>(initialBundle || null)
   const [scope, setScope] = useState(initialBundle?.selection.status === 'matched' && initialBundle.selection.contributorId ? `contributor:${initialBundle.selection.contributorId}` : 'repository')
   const [teacherEdits, setTeacherEdits] = useState<Record<string, string>>(initialTeacherEdits)
   const [savingScope, setSavingScope] = useState<string | null>(null)
@@ -30,6 +31,7 @@ export function PublicReportWorkspace({initialBundle, initialTeacherEdits = {}, 
   const selected = bundle?.contributors.find(entry => `contributor:${entry.contributor.id}` === scope)
   const activeAnalysis = selected?.analysis || bundle?.overview
   const result: DisplayResult | null = bundle && activeAnalysis ? { analysis: { report: {...bundle.context, ...activeAnalysis.facts}, ruleFeedback: activeAnalysis.ruleFeedback }, label: selected?.contributor.label || 'Repository overview', isOverview: !selected, isUnknownAuthor: selected?.contributor.kind === 'unknown_author' } : null
+  const exactCommit = bundle?.revisionSource === 'reviewer_selected_commit'
   const feedback = teacherEdits[scope] ?? activeAnalysis?.ruleFeedback.feedbackDraft ?? ''
   const setFeedback = (value: string) => {setTeacherEdits(edits => ({...edits, [scope]:value})); setSaveStatuses(statuses => ({...statuses,[scope]:{message:''}}))}
   const [loading, setLoading] = useState(false)
@@ -54,7 +56,7 @@ export function PublicReportWorkspace({initialBundle, initialTeacherEdits = {}, 
   useEffect(() => { if (bundle) resultHeading.current?.focus() }, [bundle, scope, view])
   useEffect(() => { if (bundle && configurationOpen) configurationHeading.current?.focus() }, [configurationOpen, bundle])
 
-  function show(analysis: PublicRepositoryBundle) {
+  function show(analysis: LocalPublicRepositoryBundle) {
     setBundle(analysis)
     setScope(analysis.selection.status === 'matched' && analysis.selection.contributorId ? `contributor:${analysis.selection.contributorId}` : 'repository')
     setTeacherEdits({})
@@ -79,8 +81,10 @@ export function PublicReportWorkspace({initialBundle, initialTeacherEdits = {}, 
     const form = new FormData(event.currentTarget)
     const field = (name: string) => String(form.get(name) || '').trim()
     try {
-      const request = publicRepositoryRequestSchema.parse({
-        repositoryUrl: field('repositoryUrl'), branch: field('branch') || 'main',
+      const commitSha = analyzeRepository ? '' : field('commitSha')
+      const request = localPublicRepositoryRequestSchema.parse({
+        repositoryUrl: field('repositoryUrl'),
+        ...(commitSha ? {commitSha} : {branch: field('branch') || 'main'}),
         ...(field('githubUsername') ? {githubUsername: field('githubUsername')} : {}),
         period: periodFromDates(field('startDate'), field('endDate'), field('timezone')),
         scheduledProjectDates: field('scheduledProjectDates') ? list(field('scheduledProjectDates')) : null,
@@ -95,7 +99,12 @@ export function PublicReportWorkspace({initialBundle, initialTeacherEdits = {}, 
         const response = await fetch('/api/reports/repository', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(request) })
         const payload = await response.json()
         if (!response.ok) throw new Error(payload.error || 'The repository could not be analyzed. Try again.')
-        show(publicRepositoryBundleSchema.parse(payload))
+        const analysis = localPublicRepositoryBundleSchema.parse(payload)
+        const reportedCommit = analysis.revisionSource ? analysis.context.snapshot.sha : undefined
+        if (request.commitSha !== reportedCommit) {
+          throw new Error('The report does not match the selected revision. Try again.')
+        }
+        show(analysis)
       }
     } catch (caught) {
       const issues = caught && typeof caught === 'object' && 'issues' in caught ? (caught as { issues: Array<{ message: string }> }).issues : null
@@ -140,6 +149,7 @@ export function PublicReportWorkspace({initialBundle, initialTeacherEdits = {}, 
             <Field label="Public GitHub repository" name="repositoryUrl" required placeholder="https://github.com/student/project" type="url" />
             <Field label="GitHub username (optional)" name="githubUsername" placeholder="student-login" hint="Leave blank for a repository overview. A matching username opens that contributor; ownership does not prove contribution." />
           </div>
+          {!analyzeRepository && <Field label="Exact commit SHA (optional)" name="commitSha" hint="Paste the full 40-character GitHub commit SHA. Leave it blank to review the branch set in Options." />}
           <details className={styles.advanced}><summary>Options</summary>
             <p className={styles.muted}>Last 60 days by default. Dates select commits to review; they do not schedule a task.</p>
             <div className={styles.formGrid}>
@@ -163,14 +173,15 @@ export function PublicReportWorkspace({initialBundle, initialTeacherEdits = {}, 
           <div className={styles.actions}><button className="button" type="submit">{loading ? 'Analyzing…' : 'Analyze public repository'}</button><span className={styles.muted}>Last 60 days by default</span></div>
         </fieldset>
       </form>
-      {loading && <p role="status">{analyzeRepository ? 'Submitting the analysis job…' : 'Pinning the branch snapshot and collecting evidence. This may take a moment.'}</p>}
+      {loading && <p role="status">{analyzeRepository ? 'Submitting the analysis job…' : 'Collecting evidence for the selected revision…'}</p>}
       {error && <p className="alert" role="alert">{error}</p>}
     </section>
     {result ? <div className={styles.results}>
       <section className={styles.panel} aria-labelledby="report-heading">
         <div className={styles.sectionHead}><div><p className={styles.eyebrow}>PUBLIC REPOSITORY SNAPSHOT</p>
           <h2 ref={resultHeading} tabIndex={-1} id="report-heading">{result.analysis.report.repository.url.replace('https://github.com/', '')}</h2>
-          <p>{view === 'summary' ? 'Report summary' : 'Report evidence'} · {result.analysis.report.repository.branch} · {result.label}</p>
+          <p>{view === 'summary' ? 'Report summary' : 'Report evidence'} · {exactCommit ? 'Reviewer-supplied commit' : result.analysis.report.repository.branch} · {result.label}</p>
+          {!analyzeRepository && <p><CommitLink report={result.analysis.report} /> · {!exactCommit && 'Branch observed at analysis time · '}Submission version unverified</p>}
           <p>{localDate(result.analysis.report.period.startAt, result.analysis.report.period.timezone)} – {localDate(new Date(Date.parse(result.analysis.report.period.endAt) - 1).toISOString(), result.analysis.report.period.timezone)} · {result.analysis.report.period.timezone}</p></div>
           <div className={styles.actions}>
             <button type="button" className="button" onClick={() => setView(view === 'summary' ? 'evidence' : 'summary')}>{view === 'summary' ? 'View evidence' : 'Back to summary'}</button>
@@ -203,7 +214,7 @@ export function PublicReportWorkspace({initialBundle, initialTeacherEdits = {}, 
         </section>
       </div>
       </> : <>
-      <section className={styles.panel} aria-labelledby="collection-heading"><h2 id="collection-heading">Source & collection details</h2><ReportMetadata result={result} /></section>
+      <section className={styles.panel} aria-labelledby="collection-heading"><h2 id="collection-heading">Source & collection details</h2><ReportMetadata result={result} exactCommit={exactCommit} /></section>
       <Timeline report={result.analysis.report} />
       <Heatmap key={scope} report={result.analysis.report} />
       <CommitEvidence result={result} />
@@ -267,11 +278,15 @@ function Field({ label, name, hint, multiline, ...props }: { label: string; name
   return <div className={styles.field}><label htmlFor={name}>{label}</label>{multiline ? <textarea id={name} name={name} rows={3} aria-describedby={hint ? `${name}-hint` : undefined} {...props} /> : <input id={name} name={name} aria-describedby={hint ? `${name}-hint` : undefined} {...props} />}{hint && <small id={`${name}-hint`}>{hint}</small>}</div>
 }
 
-function ReportMetadata({ result }: { result: DisplayResult }) {
+function CommitLink({ report }: { report: ReportView }) {
+  return <a href={`${report.repository.url}/commit/${report.snapshot.sha}`} target="_blank" rel="noreferrer">{report.snapshot.sha.slice(0, 12)} ↗</a>
+}
+
+function ReportMetadata({ result, exactCommit }: { result: DisplayResult; exactCommit: boolean }) {
   const { report } = result.analysis
   return <><dl className={styles.metadata}>
-    <div><dt>Source</dt><dd><a href={report.repository.url} target="_blank" rel="noreferrer">{report.repository.url.replace('https://github.com/', '')} ↗</a> · {report.repository.branch}</dd></div>
-    <div><dt>Snapshot</dt><dd><a href={`${report.repository.url}/commit/${report.snapshot.sha}`} target="_blank" rel="noreferrer">{report.snapshot.sha.slice(0, 12)} ↗</a> · {readable(report.snapshot.kind)}<br />{report.snapshot.capturedAt}</dd></div>
+    <div><dt>Source</dt><dd><a href={report.repository.url} target="_blank" rel="noreferrer">{report.repository.url.replace('https://github.com/', '')} ↗</a> · {exactCommit ? 'Reviewer-supplied commit' : report.repository.branch}</dd></div>
+    <div><dt>Snapshot</dt><dd><CommitLink report={report} /> · {readable(report.snapshot.kind)}<br />{report.snapshot.capturedAt}</dd></div>
     <div><dt>Period [start, end)</dt><dd>{report.period.startAt} → {report.period.endAt}<br />{report.period.timezone}</dd></div>
     <div><dt>Report scope</dt><dd>{result.label} · {result.isOverview ? 'all eligible contributors' : result.isUnknownAuthor ? 'unknown-author bucket; may contain multiple people, not one identified contributor' : 'one contributor'}</dd></div>
     <div><dt>Baseline</dt><dd>{readable(report.baseline.status)}{report.baseline.reference && ` · ${report.baseline.reference}`}</dd></div>

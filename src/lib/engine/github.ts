@@ -22,6 +22,7 @@ export class GitHubCollectionError extends Error {
 export interface PublicPinnedSnapshot { repositoryUrl: string; branch: string; sha: string; capturedAt: string; kind: 'analysis_time' }
 export interface PublicCollectionOptions {
   signal?: AbortSignal;
+  selectedCommitSha?: string;
   pinnedSnapshot?: PublicPinnedSnapshot;
   onSnapshot?: (snapshot: PublicPinnedSnapshot) => Promise<void>;
   failOnTransientError?: boolean;
@@ -125,11 +126,13 @@ export class GitHubClient {
     // Require an affirmative public response even when an optional token can see private repos.
     if (repo.private !== false) throw new GitHubCollectionError(repo.private === true ? 'private_repository' : 'invalid_evidence', false, 'Report collection requires a verified public GitHub repository.')
     const pinned = options.pinnedSnapshot
+    const selected = options.selectedCommitSha
+    if (selected !== undefined && (!isFullSha(selected) || pinned || options.onSnapshot)) throw new GitHubCollectionError('invalid_evidence', false, 'Invalid selected commit collection options.')
     if (pinned && (pinned.repositoryUrl.toLowerCase() !== target.repoUrl.toLowerCase() || !isFullSha(pinned.sha) || !pinned.branch || !isValidDate(pinned.capturedAt) || pinned.kind !== 'analysis_time')) throw new GitHubCollectionError('invalid_evidence', false, 'Invalid pinned report snapshot.')
-    const branch = pinned?.branch || target.branch || repo.default_branch
+    const branch = selected ? 'Selected commit' : pinned?.branch || target.branch || repo.default_branch
     if (!branch) throw new GitHubCollectionError('invalid_evidence', false, 'GitHub did not return a default branch. Select a branch explicitly.')
     const resolvedTarget = { ...target, branch, key: makeRepositoryKey(target.owner, target.name, branch) }
-    const sha = pinned?.sha ?? (await requestPage<{ commit?: { sha?: string } }>(`${base}/branches/${encodeURIComponent(branch)}`)).data.commit?.sha
+    const sha = selected ?? pinned?.sha ?? (await requestPage<{ commit?: { sha?: string } }>(`${base}/branches/${encodeURIComponent(branch)}`)).data.commit?.sha
     if (!isFullSha(sha)) throw new GitHubCollectionError('invalid_evidence', false, 'GitHub returned an invalid branch head SHA.')
     const snapshot = { sha, capturedAt: pinned?.capturedAt ?? new Date().toISOString(), kind: 'analysis_time' as const }
     await options.onSnapshot?.({ repositoryUrl: resolvedTarget.repoUrl, branch, ...snapshot })
