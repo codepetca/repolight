@@ -1,10 +1,12 @@
 // @vitest-environment node
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest'
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { acquireServiceFixtureLock } from './postgres-fixture-lock'
 import { Pool, type PoolClient } from 'pg'
 import { randomUUID } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
 import { createServiceStore } from '@/lib/service/store'
+import { createServiceApi } from '@/lib/service/api'
+import { newApiCredential } from '@/lib/service/auth'
 import type { SqlExecutor } from '@/lib/service/sql-executor'
 import type { ServiceStore, StoredJob, WorkspaceRecord } from '@/lib/service/store-types'
 import { buildPublicRepositoryBundle } from '@/lib/report/bundle-build'
@@ -41,7 +43,7 @@ describe.skipIf(!target)('permanent subject erasure in disposable PostgreSQL', (
     for (const id of owners) await pool.query('INSERT INTO public.users(id,email,password_hash) VALUES($1,$2,$3)', [id, `erasure-fixture-${id}@example.test`, 'synthetic-not-a-login'])
     ;[a,b] = await Promise.all(owners.map(id => store.getOrCreateWorkspace(id)))
   })
-  afterEach(async () => { if (owners) await pool.query('DELETE FROM public.users WHERE id=ANY($1::uuid[])', [owners]) })
+  afterEach(async () => { vi.unstubAllEnvs(); if (owners) await pool.query('DELETE FROM public.users WHERE id=ANY($1::uuid[])', [owners]) })
   afterAll(async () => { try { await releaseFixtureLock?.() } finally { await pool?.end() } })
   async function enqueue(workspace = a, subject = binding, idempotencyKey: string = randomUUID()) {
     return store.enqueueAnalysis({ workspaceId: workspace.id, request: settings, requestFingerprint: digestJson(settings), clientBinding: subject, idempotencyKey })
@@ -68,6 +70,37 @@ describe.skipIf(!target)('permanent subject erasure in disposable PostgreSQL', (
     expect(await store.replayAnalysis(input)).toEqual({ kind: 'unauthorized' })
     expect(await store.eraseSubject({ workspaceId: a.id, request: operation() })).toMatchObject({ kind: 'erased' })
     expect(await store.replayAnalysis({ ...input, createdByKeyId: null })).toEqual({ kind: 'subject_erased' })
+  })
+  it('persists Zero receipts in their own workspace and replays the same immutable entry', async () => {
+    const credential = newApiCredential()
+    const installationRef = 'zero-jam-fixture'
+    await store.issueApiKey(a.id, { id: credential.id, label: 'Zero fixture', secretHash: credential.secretHash, scopes: ['analyses:create'], installationRef })
+    vi.stubEnv('REPOLIGHT_ZERO_JAM_KEY_ID', credential.id)
+    vi.stubEnv('REPOLIGHT_ZERO_JAM_WORKSPACE_REF', a.customerRef)
+    vi.stubEnv('REPOLIGHT_ZERO_JAM_INSTALLATION_REF', installationRef)
+    const api = createServiceApi(store, async () => ({ id: owners[0] }))
+    const foreign = createServiceApi(store, async () => ({ id: owners[1] }))
+    const url = 'https://reports.example/api/integrations/zero/jam-analyses'
+    const receipt = { eventId: 'jam-123', repositoryId: '456', repositoryUrl: settings.repositoryUrl, commitSha: fixture.snapshot.sha, pagesRunId: '789', acceptedAt: '2026-10-02T18:00:00.123Z' }
+    const input = { version: 1, installationRef, subjectRef: 'zero-jam-' + 'c'.repeat(64), sourceRevisionRef: 'a'.repeat(64), receipt, request: { ...settings, branch: 'main' } }
+    const submit = (body: unknown) => api.createZeroJamAnalysis(new Request(url, { method: 'POST', headers: { 'content-type': 'application/json', authorization: `Bearer ${credential.token}` }, body: JSON.stringify(body) }))
+    expect((await submit({ ...input, replayOnly: true })).status).toBe(404)
+    expect(await store.listJobs(a.id)).toEqual([])
+    const admitted = await submit(input)
+    expect(admitted.status).toBe(202)
+    const creation = await admitted.json()
+    expect(await (await submit({ ...input, replayOnly: true })).json()).toEqual(creation)
+    expect((await submit({ ...input, receipt: { ...receipt, pagesRunId: '801' } })).status).toBe(409)
+    const replacement = await submit({ ...input, sourceRevisionRef: 'b'.repeat(64), receipt: { ...receipt, pagesRunId: '801' } })
+    expect(replacement.status).toBe(202)
+    expect((await replacement.json()).analysisId).not.toBe(creation.analysisId)
+    const jobs = await store.listJobs(a.id)
+    expect(jobs).toHaveLength(2)
+    expect(jobs.find(job => job.id === creation.analysisId)?.zeroJamReceipt).toEqual(receipt)
+    const query = new Request(`${url}/${creation.analysisId}`)
+    expect(await (await api.readZeroJamReceipt(query, creation.analysisId)).json()).toEqual({ receipt, sourceRevisionRef: input.sourceRevisionRef })
+    expect((await foreign.readZeroJamReceipt(query, creation.analysisId)).status).toBe(404)
+    expect(await (await api.status(query, creation.analysisId)).json()).not.toHaveProperty('zeroJamReceipt')
   })
   it('erases all job states, reports and edits, verifies absence and permanently rejects future creates', async () => {
     const completed = await running(), report = bundle(completed)

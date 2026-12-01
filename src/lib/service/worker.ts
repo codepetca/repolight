@@ -61,8 +61,10 @@ export async function runWorkerOnce(store: ServiceStore, options: WorkerOptions 
     const settings = publicRepositoryRequestSchema.parse(job.request)
     const target = makeRepositoryTarget(settings.repositoryUrl, settings.branch)!
     if (!settings.branch) target.branch = ''
+    const receipt = job.zeroJamReceipt
     const collectionOptions: PublicCollectionOptions = {
       signal: controller.signal, pinnedSnapshot: job.snapshot ?? undefined, failOnTransientError: true,
+      ...(receipt ? { trustedRevision: { repositoryId: receipt.repositoryId, sha: receipt.commitSha } } : {}),
       onSnapshot: async snapshot => {
         if (controller.signal.aborted) throw new WorkerFailure('upstream_timeout', true)
         if (!await store.pinSnapshot(lease, snapshot)) { leaseLost = true; controller.abort(); throw new WorkerFailure('internal_failure', false) }
@@ -71,6 +73,7 @@ export async function runWorkerOnce(store: ServiceStore, options: WorkerOptions 
     const client = options.client ?? new GitHubClient({ token: await Promise.race([publicGitHubToken(controller.signal), aborted]) })
     const evidence = await Promise.race([client.collectPublicReportEvidence(target, collectionOptions), aborted])
     if (controller.signal.aborted) throw new WorkerFailure('upstream_timeout', true)
+    if (receipt && (evidence.snapshot.sha !== receipt.commitSha || evidence.target.repoUrl !== target.repoUrl || evidence.target.branch !== target.branch)) throw new WorkerFailure('invalid_evidence', false)
     const bundle = buildPublicRepositoryBundle({ bundleRef: job.id, settings, evidence })
     if (Date.now() >= attemptDeadline) throw new WorkerFailure('upstream_timeout', true)
     if (Buffer.byteLength(JSON.stringify(bundle), 'utf8') > MAX_SERVICE_RESULT_BYTES) throw new WorkerFailure('result_too_large', false)

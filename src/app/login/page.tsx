@@ -4,6 +4,7 @@ import { FormEvent, useState } from 'react'
 import { LogIn } from 'lucide-react'
 import { useRouter } from 'next/navigation'
 import { Brand } from '@/components/Brand'
+import { savedReportId, savedReportPath } from '@/lib/report/saved-report-link'
 
 export default function LoginPage() {
   const router = useRouter()
@@ -25,7 +26,8 @@ export default function LoginPage() {
       })
       const payload = await response.json()
       if (!response.ok) throw new Error(payload.error || 'Authentication failed.')
-      router.push('/')
+      const analysisId = savedReportId(new URLSearchParams(window.location.search).get('analysis'))
+      router.push(analysisId ? savedReportPath(analysisId) : '/')
       router.refresh()
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Authentication failed.')

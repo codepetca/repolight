@@ -62,6 +62,16 @@ Jobs, snapshots, reports and edits persist across web/worker restarts. Back up t
 
 Pika integration, optional AI and actual hosting are separate milestones. This service does not change Pika grades, comments or Return and does not imply that any deployment or hosted migration has occurred.
 
+## Zero Game Jam receipts
+
+`POST /api/integrations/zero/jam-analyses` accepts version 1 with `installationRef`, `subjectRef`, `sourceRevisionRef`, `receipt`, `request` and optional `replayOnly`. The `subjectRef` starts with `zero-jam-` followed by 64 lowercase hexadecimal characters. Zero supplies an authoritative publication receipt from its organizer flow. The receipt contains `eventId`, `repositoryId`, `repositoryUrl`, `commitSha`, `pagesRunId` and `acceptedAt`. The report request uses the existing public repository settings with the receipt repository and branch `main`. The response is 202 with `analysisId`, `sourceRevisionRef` and `status`. Replaying the same entry returns the original job. `replayOnly` looks up the exact admitted payload without creating a job, and returns 404 when it is missing. Changing the payload for the same entry is a conflict. A replacement entry has a different revision and job.
+
+The endpoint is disabled until `REPOLIGHT_ZERO_JAM_KEY_ID`, `REPOLIGHT_ZERO_JAM_WORKSPACE_REF` and `REPOLIGHT_ZERO_JAM_INSTALLATION_REF` are all configured. Use one dedicated, installation-bound key with only `analyses:create`, issued in the Saved Reports owner's workspace. Configure the credential itself only in Zero's server-side connection. Audit key/workspace/installation binding and authenticate the organizer in Zero before handing a receipt to RepoLight.
+
+The worker verifies the public repository's numeric identity and uses that ID for every request to collect from the accepted commit SHA. The receipt still shows the repository URL recorded at acceptance. It checks that GitHub's history starts at that SHA and keeps the same fenced snapshot on retries. The snapshot remains `analysis_time` and records RepoLight's collection time. The distinct `acceptedAt` belongs to Zero's receipt and is available only through the Saved Reports owner's session at `GET /api/integrations/zero/jam-analyses/{id}`. The owner's session can also use the ordinary analysis list, status and result endpoints to read these jobs. API keys cannot read them, even with the matching installation or workspace. Existing saved results and Pika envelopes keep their original schema. Receipt records live in the immutable job request JSON, so this change has no SQL migration.
+
+Keep Zero admission disabled until all web and worker processes use a compatible build and any earlier workers have drained or stopped. Earlier workers cannot parse the extended job requests. For a rollback, disable Zero admission first and resolve every pending receipt job before starting an older worker. Older web builds also cannot list receipt-backed jobs, so any rollback that needs to keep those jobs accessible requires a compatible build.
+
 
 ## Pika connection and erasure extension
 

@@ -4,15 +4,18 @@ import { connectionMetadataSchema, analysisIdSchema, analysisResultSchema, erasu
 import { authenticateService, newApiCredential, safeApiKeyMetadata, type ReadSession, type ServicePrincipal } from './auth'
 import { digestJson, readServiceJson, serviceHandle, serviceJson, ServiceHttpError } from './http'
 import type { ServiceStore, StoredJob } from './store-types'
+import { createZeroJamApi } from './zero-jam-api'
 
 const keyRequestSchema = z.object({ label: z.string().trim().min(1).max(100), scopes: z.array(z.enum(['analyses:create', 'analyses:read', 'analyses:erase'])).min(1).max(3), installationRef: serviceRefSchema.nullable().optional(), expiresAt: z.iso.datetime({ offset: true }).nullable().optional() }).strict().superRefine(validateEraseKeyBinding)
 function validateEraseKeyBinding(value: { scopes: string[]; installationRef?: string | null }, context: z.RefinementCtx) {
   if (value.scopes.includes('analyses:erase') && !value.installationRef) context.addIssue({ code: 'custom', path: ['installationRef'], message: 'Erasure permission requires an installation binding.' })
 }
-const canReadJob = (principal: ServicePrincipal, job: StoredJob) => principal.kind === 'session' || principal.installationRef === null || job.clientBinding?.installationRef === principal.installationRef
+const canReadJob = (principal: ServicePrincipal, job: StoredJob) => principal.kind === 'session' ||
+  (!job.zeroJamReceipt && (principal.installationRef === null || job.clientBinding?.installationRef === principal.installationRef))
 
 export function createServiceApi(store: ServiceStore, readSession: ReadSession) {
   return {
+    ...createZeroJamApi(store, readSession),
     connection: (request: Request) => serviceHandle(async () => {
       const principal = await authenticateService(request, store, readSession)
       return serviceJson(connectionMetadataSchema.parse({ schemaVersion: '1.0', workspaceRef: principal.workspace.customerRef, installationRef: principal.kind === 'key' ? principal.installationRef : null, scopes: principal.kind === 'key' ? principal.scopes : ['analyses:create', 'analyses:read', 'analyses:erase'] }))
@@ -50,7 +53,9 @@ export function createServiceApi(store: ServiceStore, readSession: ReadSession) 
     }),
     list: (request: Request) => serviceHandle(async () => {
       const principal = await authenticateService(request, store, readSession, { scope: 'analyses:read' })
-      return serviceJson({ analyses: (await store.listJobs(principal.workspace.id, 50, principal.kind === 'key' ? principal.installationRef ?? undefined : undefined)).filter(job => canReadJob(principal, job)).map(toAnalysisStatus) })
+      const keyRead = principal.kind === 'key'
+      const jobs = await store.listJobs(principal.workspace.id, 50, keyRead ? principal.installationRef ?? undefined : undefined, keyRead)
+      return serviceJson({ analyses: jobs.filter(job => canReadJob(principal, job)).map(toAnalysisStatus) })
     }),
     status: (request: Request, id: string) => serviceHandle(async () => {
       const principal = await authenticateService(request, store, readSession, { scope: 'analyses:read' })

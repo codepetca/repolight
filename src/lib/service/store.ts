@@ -1,9 +1,10 @@
 import { randomUUID } from 'node:crypto'
 import { z } from 'zod'
-import { publicRepositoryBundleSchema, publicRepositoryRequestSchema } from '@/lib/report/bundle-contract'
+import { publicRepositoryBundleSchema } from '@/lib/report/bundle-contract'
 import { erasureRequestSchema, erasureReceiptSchema, analysisErrorCodeSchema, analysisIdSchema, analysisResultSchema, clientBindingSchema, digestSchema, feedbackEditSchema, serviceRefSchema, type FeedbackEdit } from './contract'
 import { createNeonSqlExecutor, type SqlExecutor } from './sql-executor'
 import { DEFAULT_SERVICE_LIMITS, type ApiKeyMetadata, type ApiKeyRecord, type EnqueueAnalysisInput, type EnqueueAnalysisResult, type PinnedSnapshot, type ReplayAnalysisResult, type ServiceStore, type StoredJob, type WorkspaceRecord } from './store-types'
+import { storedAnalysisRequestSchema } from './zero-jam-contract'
 
 type Row = Record<string, unknown>
 const timestamp = (value: unknown): string => new Date(value instanceof Date ? value.getTime() : String(value)).toISOString()
@@ -15,8 +16,9 @@ function keyMetadata(row: Row): ApiKeyMetadata {
   return { id: String(row.id), workspaceId: String(row.workspace_id), label: String(row.label), scopes: row.scopes as ApiKeyMetadata['scopes'], installationRef: row.installation_ref == null ? null : String(row.installation_ref), expiresAt: nullableTime(row.expires_at), revokedAt: nullableTime(row.revoked_at), createdAt: timestamp(row.created_at) }
 }
 function job(row: Row): StoredJob {
+  const { zeroJamReceipt, ...request } = storedAnalysisRequestSchema.parse(row.request_json)
   return { id: String(row.id), workspaceId: String(row.workspace_id), createdByKeyId: row.created_by_key_id == null ? null : String(row.created_by_key_id), idempotencyKey: String(row.idempotency_key),
-    request: publicRepositoryRequestSchema.parse(row.request_json), requestFingerprint: digestSchema.parse(row.request_fingerprint), clientBinding: row.client_binding == null ? null : clientBindingSchema.parse(row.client_binding),
+    request, ...(zeroJamReceipt ? { zeroJamReceipt } : {}), requestFingerprint: digestSchema.parse(row.request_fingerprint), clientBinding: row.client_binding == null ? null : clientBindingSchema.parse(row.client_binding),
     status: row.status as StoredJob['status'], attemptCount: Number(row.attempt_count), maxAttempts: Number(row.max_attempts), nextAttemptAt: nullableTime(row.next_attempt_at),
     leaseToken: row.lease_token == null ? null : String(row.lease_token), leaseGeneration: Number(row.lease_generation), leaseExpiresAt: nullableTime(row.lease_expires_at), snapshot: row.snapshot_json == null ? null : pinnedSnapshotSchema.parse(row.snapshot_json),
     reportRef: row.report_ref == null ? null : String(row.report_ref), errorCode: row.error_code == null ? null : analysisErrorCodeSchema.parse(row.error_code), errorRetryable: row.error_retryable === true,
@@ -41,7 +43,7 @@ function analysisRequestArgs(input: EnqueueAnalysisInput) {
     analysisIdSchema.parse(input.workspaceId),
     input.createdByKeyId ? analysisIdSchema.parse(input.createdByKeyId) : null,
     z.string().min(1).max(128).parse(input.idempotencyKey),
-    JSON.stringify(publicRepositoryRequestSchema.parse(input.request)),
+    JSON.stringify(storedAnalysisRequestSchema.parse({ ...input.request, zeroJamReceipt: input.zeroJamReceipt })),
     digestSchema.parse(input.requestFingerprint),
     input.clientBinding ? JSON.stringify(clientBindingSchema.parse(input.clientBinding)) : null,
   ]
@@ -133,8 +135,13 @@ export function createServiceStore(providedExecutor?: SqlExecutor): ServiceStore
       const rows = await db().query(`SELECT * FROM public.rl_analysis_jobs WHERE workspace_id=$1 AND id=$2`, [analysisIdSchema.parse(workspaceId), analysisIdSchema.parse(jobId)])
       return rows[0] ? job(rows[0]) : null
     },
-    async listJobs(workspaceId, limit = 20, installationRef) {
-      return (await db().query(`SELECT * FROM public.rl_analysis_jobs WHERE workspace_id=$1 AND ($3::text IS NULL OR client_binding->>'installationRef'=$3) ORDER BY created_at DESC,id DESC LIMIT $2`, [analysisIdSchema.parse(workspaceId), Math.max(1, Math.min(100, Math.floor(limit))), installationRef === undefined ? null : serviceRefSchema.parse(installationRef)])).map(job)
+    async listJobs(workspaceId, limit = 20, installationRef, excludeZeroJam = false) {
+      return (await db().query(`
+        SELECT * FROM public.rl_analysis_jobs
+        WHERE workspace_id=$1 AND ($3::text IS NULL OR client_binding->>'installationRef'=$3)
+          AND (NOT $4::boolean OR NOT (request_json ? 'zeroJamReceipt'))
+        ORDER BY created_at DESC,id DESC LIMIT $2
+      `, [analysisIdSchema.parse(workspaceId), Math.max(1, Math.min(100, Math.floor(limit))), installationRef === undefined ? null : serviceRefSchema.parse(installationRef), excludeZeroJam])).map(job)
     },
     async getResult(workspaceId, jobId) {
       const rows = await db().query(`SELECT r.*,j.request_fingerprint,j.client_binding FROM public.rl_reports r JOIN public.rl_analysis_jobs j ON j.id=r.job_id AND j.workspace_id=r.workspace_id WHERE r.workspace_id=$1 AND r.job_id=$2 AND j.status='succeeded'`, [analysisIdSchema.parse(workspaceId), analysisIdSchema.parse(jobId)])
