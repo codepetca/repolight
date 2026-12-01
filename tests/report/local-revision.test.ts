@@ -7,6 +7,7 @@ import { localPublicRepositoryBundleSchema, localPublicRepositoryRequestSchema }
 
 // Fictional Zero Game Jam project and reviewer receipt; no submission authority is implied.
 const a = 'a'.repeat(40), b = 'b'.repeat(40)
+const forkOnly = 'c'.repeat(40)
 const exampleReceipt = { sourceCommit: a, acceptedAt: '2026-10-02T16:00:00Z' }
 const request = { repositoryUrl: 'https://github.com/student/coin-dash', period: { startAt: '2026-10-01T00:00:00Z', endAt: '2026-10-03T00:00:00Z', timezone: 'UTC' }, scheduledProjectDates: ['2026-10-01'], exclusions: { commitShas: [], pathPrefixes: [], botLogins: [] }, baselineReviewed: true }
 const commit = (sha: string) => ({ sha, commit: { author: { date: '2026-10-01T12:00:00Z', email: 'student@example.test' }, message: `Build ${sha === a ? 'game' : 'later change'}` }, author: { login: 'student', type: 'User' }, parents: sha === b ? [{ sha: a }] : [] })
@@ -15,11 +16,13 @@ function fixture(mode: 'normal' | 'missing' | 'mismatch' = 'normal') {
   const fetchImpl = vi.fn(async (input: string | URL | Request) => {
     const url = new URL(String(input))
     if (url.pathname === '/repos/student/coin-dash') return json({ private: false, default_branch: 'main' })
-    if (url.pathname.endsWith('/branches/main')) return json({ commit: { sha: b } })
+    if (url.pathname.endsWith('/branches/main') || url.pathname.endsWith('/branches/jam%2Freview')) return json({ commit: { sha: b } })
+    if (url.pathname.endsWith(`/compare/${a}...${b}`)) return json({ status: 'ahead', base_commit: { sha: a }, merge_base_commit: { sha: a } })
+    if (url.pathname.endsWith(`/compare/${forkOnly}...${b}`)) return json({ status: 'diverged', base_commit: { sha: forkOnly }, merge_base_commit: { sha: a } })
     if (url.pathname.endsWith('/commits')) {
       if (mode === 'missing') return json({ message: 'Not found' }, 404)
       const selected = url.searchParams.get('sha')
-      return json(mode === 'mismatch' ? [commit(b)] : selected === a ? [commit(a)] : [commit(b), commit(a)])
+      return json(mode === 'mismatch' ? [commit(b)] : selected === a ? [commit(a)] : [commit(selected === forkOnly ? forkOnly : b), commit(a)])
     }
     return json({ ...commit(url.pathname.split('/').at(-1)!), files: [{ filename: 'src/Game.java', additions: 2, deletions: 0, status: 'modified' }] })
   }) as unknown as typeof fetch
@@ -33,7 +36,7 @@ describe('local reviewer-selected revision', () => {
     const { client, fetchImpl } = fixture()
     const exact = await analyzePublicRepositoryBundle({ ...request, commitSha: ` ${exampleReceipt.sourceCommit.toUpperCase()} ` }, client)
     expect(exact.revisionSource).toBe('reviewer_selected_commit')
-    expect(exact.context.repository.branch).toBe('Selected commit')
+    expect(exact.context.repository.branch).toBe('main')
     expect(exact.context.snapshot).toMatchObject({ sha: a, kind: 'analysis_time' })
     expect(Number.isFinite(Date.parse(exact.context.snapshot.capturedAt))).toBe(true)
     expect(exact.context.snapshot.capturedAt).not.toBe(exampleReceipt.acceptedAt)
@@ -41,7 +44,12 @@ describe('local reviewer-selected revision', () => {
     expect(exact.overview.facts.metrics.commits.value).toBe(1)
     expect(exact.contributors[0].analysis.facts.commits.map(c => c.sha)).toEqual([a])
     expect(exact.overview.ruleFeedback.observations.flatMap(item => item.evidence).every(item => item.commitSha === a)).toBe(true)
-    expect(fetchImpl.mock.calls.some(([url]) => String(url).includes('/branches/'))).toBe(false)
+    const paths = fetchImpl.mock.calls.map(([url]) => new URL(String(url)).pathname)
+    expect(paths.slice(1, 4)).toEqual([
+      '/repos/student/coin-dash/branches/main',
+      `/repos/student/coin-dash/compare/${a}...${b}`,
+      '/repos/student/coin-dash/commits',
+    ])
     expect(localPublicRepositoryBundleSchema.safeParse(exact).success).toBe(true)
     expect(publicRepositoryBundleSchema.safeParse(exact).success).toBe(false)
     const branch = await analyzePublicRepositoryBundle(request, client)
@@ -66,9 +74,8 @@ describe('local reviewer-selected revision', () => {
     expect(localPublicRepositoryBundleSchema.safeParse(bundle).success).toBe(false)
   })
 
-  it('rejects malformed, conflicting, and forged fields while preserving the shared strict request', () => {
+  it('rejects malformed and forged fields while preserving the shared strict request', () => {
     for (const commitSha of ['', 'abc', 'g'.repeat(40), 'a'.repeat(41)]) expect(localPublicRepositoryRequestSchema.safeParse({ ...request, commitSha }).success).toBe(false)
-    expect(localPublicRepositoryRequestSchema.safeParse({ ...request, commitSha: a, branch: 'main' }).success).toBe(false)
     expect(localPublicRepositoryRequestSchema.safeParse({ ...request, commitSha: a, revisionSource: 'verified_submission' }).success).toBe(false)
     expect(publicRepositoryRequestSchema.safeParse({ ...request, commitSha: a }).success).toBe(false)
   })
@@ -76,7 +83,27 @@ describe('local reviewer-selected revision', () => {
   it.each(['missing', 'mismatch'] as const)('fails closed for %s history without branch fallback', async mode => {
     const { client, fetchImpl } = fixture(mode)
     await expect(analyzePublicRepositoryBundle({ ...request, commitSha: a }, client)).rejects.toThrow()
-    expect(fetchImpl.mock.calls.some(([url]) => String(url).includes('/branches/'))).toBe(false)
+    const histories = fetchImpl.mock.calls.map(([url]) => new URL(String(url))).filter(url => url.pathname.endsWith('/commits'))
+    expect(histories.map(url => url.searchParams.get('sha'))).toEqual([a])
+  })
+
+  it('rejects a fork-only SHA before collecting history, even when GitHub would return it under this repo URL', async () => {
+    const { client, fetchImpl } = fixture()
+    await expect(analyzePublicRepositoryBundle({ ...request, commitSha: forkOnly }, client)).rejects.toThrow('could not be verified on this branch')
+    expect(fetchImpl.mock.calls.map(([url]) => new URL(String(url)).pathname)).toEqual([
+      '/repos/student/coin-dash',
+      '/repos/student/coin-dash/branches/main',
+      `/repos/student/coin-dash/compare/${forkOnly}...${b}`,
+    ])
+  })
+
+  it('accepts an explicitly selected branch and needs no comparison for its exact head', async () => {
+    const { client, fetchImpl } = fixture()
+    const report = await analyzePublicRepositoryBundle({ ...request, branch: 'jam/review', commitSha: b }, client)
+    expect(report.context.repository.branch).toBe('jam/review')
+    expect(report.context.snapshot.sha).toBe(b)
+    expect(fetchImpl.mock.calls.map(([url]) => new URL(String(url)).pathname)).toContain('/repos/student/coin-dash/branches/jam%2Freview')
+    expect(fetchImpl.mock.calls.some(([url]) => String(url).includes('/compare/'))).toBe(false)
   })
 
   it('requires a public repository and keeps selected commits separate from durable snapshot callbacks', async () => {

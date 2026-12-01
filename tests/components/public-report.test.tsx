@@ -114,7 +114,7 @@ describe('PublicReportWorkspace', () => {
 
   it('labels and exports a reviewer-supplied commit separately from a branch observation', async () => {
     const bundle = bundleFromReport(buildRepositoryReport(skyHopInput()))
-    bundle.context.repository.branch = 'Selected commit'
+    bundle.context.repository.branch = 'jam/review'
     const {sha} = bundle.context.snapshot
     const fetchMock = mockBundle({...bundle, revisionSource:'reviewer_selected_commit'})
     const createUrl = vi.fn().mockReturnValue('blob:report')
@@ -123,15 +123,17 @@ describe('PublicReportWorkspace', () => {
     render(<PublicReportWorkspace />)
     fireEvent.change(screen.getByLabelText('Public GitHub repository'), {target:{value:bundle.context.repository.url}})
     fireEvent.change(screen.getByLabelText('Exact commit SHA (optional)'), {target:{value:sha.toUpperCase()}})
+    fireEvent.change(screen.getByLabelText('Branch'), {target:{value:'jam/review'}})
     fireEvent.click(screen.getByRole('button',{name:'Analyze public repository'}))
     await screen.findByText(/Report summary · Reviewer-supplied commit/)
     const request = JSON.parse(fetchMock.mock.calls[0][1].body)
     expect(request.commitSha).toBe(sha)
-    expect(request).not.toHaveProperty('branch')
+    expect(request.branch).toBe('jam/review')
     expect(screen.getByText(/Submission version unverified/)).toBeTruthy()
     expect(screen.getByRole('link',{name:`${sha.slice(0,12)} ↗`}).getAttribute('href')).toBe(`${bundle.context.repository.url}/commit/${sha}`)
     fireEvent.click(screen.getByRole('button',{name:'View evidence'}))
     expect(screen.getByText(/Report evidence · Reviewer-supplied commit/)).toBeTruthy()
+    expect(screen.getByText(/Reachable from jam\/review when analyzed/)).toBeTruthy()
     fireEvent.click(screen.getByRole('button',{name:'Download report JSON'}))
     const blob = createUrl.mock.calls[0][0] as Blob
     const exported = JSON.parse(await new Promise<string>((resolve, reject) => {const reader = new FileReader(); reader.onload = () => resolve(String(reader.result)); reader.onerror = reject; reader.readAsText(blob)}))

@@ -36,6 +36,12 @@ type GitHubRepoResponse = {
   html_url?: string
 }
 
+type GitHubCommitComparison = {
+  status?: string
+  base_commit?: { sha?: string }
+  merge_base_commit?: { sha?: string }
+}
+
 type GitHubCommitSummary = {
   sha: string
   html_url?: string
@@ -129,11 +135,20 @@ export class GitHubClient {
     const selected = options.selectedCommitSha
     if (selected !== undefined && (!isFullSha(selected) || pinned || options.onSnapshot)) throw new GitHubCollectionError('invalid_evidence', false, 'Invalid selected commit collection options.')
     if (pinned && (pinned.repositoryUrl.toLowerCase() !== target.repoUrl.toLowerCase() || !isFullSha(pinned.sha) || !pinned.branch || !isValidDate(pinned.capturedAt) || pinned.kind !== 'analysis_time')) throw new GitHubCollectionError('invalid_evidence', false, 'Invalid pinned report snapshot.')
-    const branch = selected ? 'Selected commit' : pinned?.branch || target.branch || repo.default_branch
+    const branch = pinned?.branch || target.branch || repo.default_branch
     if (!branch) throw new GitHubCollectionError('invalid_evidence', false, 'GitHub did not return a default branch. Select a branch explicitly.')
     const resolvedTarget = { ...target, branch, key: makeRepositoryKey(target.owner, target.name, branch) }
-    const sha = selected ?? pinned?.sha ?? (await requestPage<{ commit?: { sha?: string } }>(`${base}/branches/${encodeURIComponent(branch)}`)).data.commit?.sha
-    if (!isFullSha(sha)) throw new GitHubCollectionError('invalid_evidence', false, 'GitHub returned an invalid branch head SHA.')
+    const branchHead = pinned?.sha ?? (await requestPage<{ commit?: { sha?: string } }>(`${base}/branches/${encodeURIComponent(branch)}`)).data.commit?.sha
+    if (!isFullSha(branchHead)) throw new GitHubCollectionError('invalid_evidence', false, 'GitHub returned an invalid branch head SHA.')
+    if (selected && selected !== branchHead) {
+      // GitHub can resolve a fork-only SHA under the named repository's commits URL.
+      // Compare immutable SHAs and skip the changed-files payload on the first page.
+      const { data: comparison } = await requestPage<GitHubCommitComparison>(`${base}/compare/${selected}...${branchHead}?per_page=1&page=2`)
+      if (comparison?.status !== 'ahead' || comparison.base_commit?.sha !== selected || comparison.merge_base_commit?.sha !== selected) {
+        throw new GitHubCollectionError('invalid_evidence', false, 'The commit could not be verified on this branch. Check the SHA or choose a branch that contains it.')
+      }
+    }
+    const sha = selected ?? branchHead
     const snapshot = { sha, capturedAt: pinned?.capturedAt ?? new Date().toISOString(), kind: 'analysis_time' as const }
     await options.onSnapshot?.({ repositoryUrl: resolvedTarget.repoUrl, branch, ...snapshot })
     if (options.signal?.aborted) throw new GitHubCollectionError('upstream_timeout', true, 'Report collection was aborted.')

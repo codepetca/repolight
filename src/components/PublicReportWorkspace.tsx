@@ -82,9 +82,11 @@ export function PublicReportWorkspace({initialBundle, initialTeacherEdits = {}, 
     const field = (name: string) => String(form.get(name) || '').trim()
     try {
       const commitSha = analyzeRepository ? '' : field('commitSha')
+      const branch = field('branch') || (commitSha ? '' : 'main')
       const request = localPublicRepositoryRequestSchema.parse({
         repositoryUrl: field('repositoryUrl'),
-        ...(commitSha ? {commitSha} : {branch: field('branch') || 'main'}),
+        ...(commitSha ? {commitSha} : {}),
+        ...(branch ? {branch} : {}),
         ...(field('githubUsername') ? {githubUsername: field('githubUsername')} : {}),
         period: periodFromDates(field('startDate'), field('endDate'), field('timezone')),
         scheduledProjectDates: field('scheduledProjectDates') ? list(field('scheduledProjectDates')) : null,
@@ -149,11 +151,11 @@ export function PublicReportWorkspace({initialBundle, initialTeacherEdits = {}, 
             <Field label="Public GitHub repository" name="repositoryUrl" required placeholder="https://github.com/student/project" type="url" />
             <Field label="GitHub username (optional)" name="githubUsername" placeholder="student-login" hint="Leave blank for a repository overview. A matching username opens that contributor; ownership does not prove contribution." />
           </div>
-          {!analyzeRepository && <Field label="Exact commit SHA (optional)" name="commitSha" hint="Paste the full 40-character GitHub commit SHA. Leave it blank to review the branch set in Options." />}
+          {!analyzeRepository && <Field label="Exact commit SHA (optional)" name="commitSha" hint="Use a full 40-character GitHub commit SHA from the repository’s default branch. Choose a different branch in Options if needed." />}
           <details className={styles.advanced}><summary>Options</summary>
             <p className={styles.muted}>Last 60 days by default. Dates select commits to review; they do not schedule a task.</p>
             <div className={styles.formGrid}>
-              <Field label="Branch" name="branch" defaultValue="main" />
+              <Field label="Branch" name="branch" defaultValue={analyzeRepository ? 'main' : undefined} placeholder={analyzeRepository ? undefined : 'main'} />
               <Field label="Timezone" name="timezone" required value={dates.timezone} onChange={event => setDates({...dates,timezone:event.target.value})} />
               <Field label="Start date" name="startDate" required type="date" value={dates.startDate} onChange={event => setDates({...dates,startDate:event.target.value})} />
               <Field label="End date (inclusive)" name="endDate" required type="date" value={dates.endDate} onChange={event => setDates({...dates,endDate:event.target.value})} />
@@ -285,7 +287,7 @@ function CommitLink({ report }: { report: ReportView }) {
 function ReportMetadata({ result, exactCommit }: { result: DisplayResult; exactCommit: boolean }) {
   const { report } = result.analysis
   return <><dl className={styles.metadata}>
-    <div><dt>Source</dt><dd><a href={report.repository.url} target="_blank" rel="noreferrer">{report.repository.url.replace('https://github.com/', '')} ↗</a> · {exactCommit ? 'Reviewer-supplied commit' : report.repository.branch}</dd></div>
+    <div><dt>Source</dt><dd><a href={report.repository.url} target="_blank" rel="noreferrer">{report.repository.url.replace('https://github.com/', '')} ↗</a> · {exactCommit ? `Reachable from ${report.repository.branch} when analyzed` : report.repository.branch}</dd></div>
     <div><dt>Snapshot</dt><dd><CommitLink report={report} /> · {readable(report.snapshot.kind)}<br />{report.snapshot.capturedAt}</dd></div>
     <div><dt>Period [start, end)</dt><dd>{report.period.startAt} → {report.period.endAt}<br />{report.period.timezone}</dd></div>
     <div><dt>Report scope</dt><dd>{result.label} · {result.isOverview ? 'all eligible contributors' : result.isUnknownAuthor ? 'unknown-author bucket; may contain multiple people, not one identified contributor' : 'one contributor'}</dd></div>

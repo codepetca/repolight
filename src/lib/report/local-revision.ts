@@ -4,8 +4,6 @@ import { publicRepositoryBundleSchema, publicRepositoryRequestSchema, type Publi
 // This extension belongs only to the local report route, not the shared service contract.
 export const localPublicRepositoryRequestSchema = publicRepositoryRequestSchema.safeExtend({
   commitSha: z.string().trim().regex(/^[a-fA-F0-9]{40}$/, 'Enter the full 40-character GitHub commit SHA.').transform(value => value.toLowerCase()).optional(),
-}).superRefine((request, ctx) => {
-  if (request.commitSha && request.branch) ctx.addIssue({ code: 'custom', message: 'Choose a branch or a commit, not both.' })
 })
 
 export const localPublicRepositoryBundleSchema = publicRepositoryBundleSchema.safeExtend({
