@@ -4,6 +4,7 @@ import { connectionMetadataSchema, analysisIdSchema, analysisResultSchema, erasu
 import { authenticateService, newApiCredential, safeApiKeyMetadata, type ReadSession, type ServicePrincipal } from './auth'
 import { digestJson, readServiceJson, serviceHandle, serviceJson, ServiceHttpError } from './http'
 import type { ServiceStore, StoredJob } from './store-types'
+import { createZeroJamApi } from './zero-jam-api'
 
 const keyRequestSchema = z.object({ label: z.string().trim().min(1).max(100), scopes: z.array(z.enum(['analyses:create', 'analyses:read', 'analyses:erase'])).min(1).max(3), installationRef: serviceRefSchema.nullable().optional(), expiresAt: z.iso.datetime({ offset: true }).nullable().optional() }).strict().superRefine(validateEraseKeyBinding)
 function validateEraseKeyBinding(value: { scopes: string[]; installationRef?: string | null }, context: z.RefinementCtx) {
@@ -13,6 +14,7 @@ const canReadJob = (principal: ServicePrincipal, job: StoredJob) => principal.ki
 
 export function createServiceApi(store: ServiceStore, readSession: ReadSession) {
   return {
+    ...createZeroJamApi(store, readSession),
     connection: (request: Request) => serviceHandle(async () => {
       const principal = await authenticateService(request, store, readSession)
       return serviceJson(connectionMetadataSchema.parse({ schemaVersion: '1.0', workspaceRef: principal.workspace.customerRef, installationRef: principal.kind === 'key' ? principal.installationRef : null, scopes: principal.kind === 'key' ? principal.scopes : ['analyses:create', 'analyses:read', 'analyses:erase'] }))

@@ -44,6 +44,33 @@ const teacherText = () => (screen.getByLabelText('Teacher feedback') as HTMLText
 afterEach(()=>{cleanup();vi.unstubAllGlobals();vi.restoreAllMocks();vi.useRealTimers()})
 
 describe('SavedReportWorkspace',()=>{
+  it('opens an older linked Zero report outside the recent list and shows its accepted version',async()=>{
+    const clientBinding={installationRef:'zero-synthetic',subjectRef:'zero-jam-'+ 'b'.repeat(64),sourceRevisionRef:'c'.repeat(64)}
+    const historical={...status(secondId),clientBinding}
+    const report={...result(secondId),clientBinding}
+    const receipt={eventId:'jam-zero-'+'f'.repeat(32),repositoryId:'200',repositoryUrl:report.bundle.context.repository.url,
+      commitSha:report.bundle.context.snapshot.sha,pagesRunId:'500',acceptedAt:timestamp}
+    const fetchMock=fixtureFetch(path=>{
+      if(path===`/api/v2/analyses/${secondId}`)return response(historical)
+      if(path===`/api/v2/analyses/${secondId}/result`)return response(report)
+      if(path===`/api/v2/analyses/${secondId}/edits`)return response({edits:[edit(secondId,'Feedback on the original entry.')]})
+      if(path===`/api/integrations/zero/jam-analyses/${secondId}`)return response({receipt,sourceRevisionRef:clientBinding.sourceRevisionRef})
+    })
+    render(<SavedReportWorkspace initialAnalysisId={secondId}/>)
+    await screen.findByRole('heading',{name:'Zero Jam submission'})
+    expect(screen.getByRole('link',{name:/Submitted commit/}).getAttribute('href')).toBe(receipt.repositoryUrl+'/commit/'+receipt.commitSha)
+    expect(screen.getByText(/Pages build 500/)).toBeTruthy()
+    expect(teacherText()).toBe('Feedback on the original entry.')
+    expect(fetchMock.mock.calls.some(([,options])=>options?.method==='POST')).toBe(false)
+  })
+
+  it('explains when a linked report belongs to another workspace',async()=>{
+    fixtureFetch(path=>path===`/api/v2/analyses/${secondId}`?failure('not_found',404):undefined)
+    render(<SavedReportWorkspace initialAnalysisId={secondId}/>)
+    expect((await screen.findByRole('alert')).textContent).toContain('Sign in with the account connected to the jam')
+    expect(screen.queryByRole('heading',{name:'Zero Jam submission'})).toBeNull()
+  })
+
   it('initializes a missing workspace only after an explicit action',async()=>{
     let initialized = false
     const fetchMock = fixtureFetch((path,options)=>{

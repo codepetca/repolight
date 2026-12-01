@@ -5,6 +5,7 @@ import { z } from 'zod'
 import { PublicReportWorkspace } from '@/components/PublicReportWorkspace'
 import type { PublicRepositoryRequest } from '@/lib/report/bundle-contract'
 import { analysisResultSchema, analysisStatusSchema, feedbackEditSchema, type AnalysisResult, type AnalysisStatus, type FeedbackEdit } from '@/lib/service/contract'
+import { zeroJamReceiptResponseSchema, type ZeroJamReceiptResponse } from '@/lib/service/zero-jam-contract'
 import styles from './PublicReportWorkspace.module.css'
 
 const api = '/api/v2'
@@ -20,20 +21,21 @@ const messages: Record<string, string> = {
 class ServiceError extends Error {
   constructor(readonly code: string) {super(messages[code] || `The request could not be completed (${code.replaceAll('_',' ')}). Your local edits are retained.`)}
 }
-async function serviceFetch(path: string, options: RequestInit = {}) {
-  const response = await fetch(`${api}${path}`, {credentials:'same-origin', cache:'no-store', ...options})
+async function fetchJson(path: string, options: RequestInit = {}) {
+  const response = await fetch(path, {credentials:'same-origin', cache:'no-store', ...options})
   const payload = await response.json()
   if (!response.ok) throw new ServiceError(typeof payload?.error?.code === 'string' ? payload.error.code : 'request_failed')
   return payload
 }
+const serviceFetch = (path: string, options?: RequestInit) => fetchJson(api + path, options)
 const json = (method: string, body: unknown): RequestInit => ({method,headers:{'Content-Type':'application/json'},body:JSON.stringify(body)})
 const sameBinding = (a: AnalysisStatus['clientBinding'], b: AnalysisStatus['clientBinding']) => a === null ? b === null : b !== null && a.installationRef === b.installationRef && a.subjectRef === b.subjectRef && a.sourceRevisionRef === b.sourceRevisionRef
 const statusMatches = (expected: AnalysisStatus, actual: AnalysisStatus | AnalysisResult) => expected.analysisId === actual.analysisId && expected.requestFingerprint === actual.requestFingerprint && sameBinding(expected.clientBinding, actual.clientBinding)
 const errorText = (caught: unknown) => caught instanceof Error ? caught.message : 'The service is unavailable. Try again.'
 
-type LoadedReport = {result: AnalysisResult; edits: FeedbackEdit[]}
+type LoadedReport = {result: AnalysisResult; edits: FeedbackEdit[]; source: ZeroJamReceiptResponse | null}
 
-export function SavedReportWorkspace() {
+export function SavedReportWorkspace({initialAnalysisId}: {initialAnalysisId?: string} = {}) {
   const [workspaceState, setWorkspaceState] = useState<'loading' | 'missing' | 'ready' | 'error'>('loading')
   const [analyses, setAnalyses] = useState<AnalysisStatus[]>([])
   const [target, setTarget] = useState<AnalysisStatus | null>(null)
@@ -43,17 +45,34 @@ export function SavedReportWorkspace() {
   const [initializing, setInitializing] = useState(false)
   const [refresh, setRefresh] = useState(0)
   const selectionVersion = useRef(0)
+  const openedInitialAnalysis = useRef(false)
   const revisions = useRef<Record<string, number>>({})
 
   useEffect(() => {
     const controller = new AbortController()
     let live = true
     async function load() {
+      const selectionAtStart = selectionVersion.current
       try {
         await serviceFetch('/workspace',{signal:controller.signal})
         const response = await serviceFetch('/analyses',{signal:controller.signal})
         const jobs = analysisStatusSchema.array().parse(response.analyses)
-        if (live) {setAnalyses(jobs);setWorkspaceState('ready');setError('')}
+        if (!live) return
+        setAnalyses(jobs);setWorkspaceState('ready');setError('')
+        if (initialAnalysisId && !openedInitialAnalysis.current) {
+          try {
+            const job = jobs.find(item => item.analysisId === initialAnalysisId) ?? analysisStatusSchema.parse(
+              await serviceFetch('/analyses/' + initialAnalysisId,{signal:controller.signal}))
+            if (job.analysisId !== initialAnalysisId) throw new ServiceError('invalid_response')
+            if (!live || selectionVersion.current !== selectionAtStart) return
+            openedInitialAnalysis.current = true
+            selectionVersion.current += 1
+            setStatus(job);setTarget(job)
+          } catch (caught) {
+            if (live && selectionVersion.current === selectionAtStart) setError(caught instanceof ServiceError && caught.code === 'not_found'
+              ? 'This report is unavailable in your workspace. Sign in with the account connected to the jam.' : errorText(caught))
+          }
+        }
       } catch (caught) {
         if (!live) return
         if (caught instanceof ServiceError && caught.code === 'unauthorized') setWorkspaceState('missing')
@@ -62,7 +81,7 @@ export function SavedReportWorkspace() {
     }
     void load()
     return () => {live = false;controller.abort()}
-  }, [refresh])
+  }, [refresh,initialAnalysisId])
 
   useEffect(() => {
     if (!target) return
@@ -82,17 +101,26 @@ export function SavedReportWorkspace() {
         setStatus(next)
         setAnalyses(jobs => jobs.map(job => job.analysisId === next.analysisId ? next : job))
         if (next.status === 'succeeded') {
-          const [resultPayload, editPayload] = await Promise.all([
+          const [resultPayload, editPayload, receiptPayload] = await Promise.all([
             serviceFetch(`/analyses/${next.analysisId}/result`,{signal:controller.signal}),
             serviceFetch(`/analyses/${next.analysisId}/edits`,{signal:controller.signal}),
+            next.clientBinding?.subjectRef.startsWith('zero-jam-')
+              ? fetchJson('/api/integrations/zero/jam-analyses/' + next.analysisId,{signal:controller.signal}).catch(caught => {
+                if (caught instanceof ServiceError && caught.code === 'not_found') return null
+                throw caught
+              }) : null,
           ])
           const result = analysisResultSchema.parse(resultPayload)
           const edits = feedbackEditSchema.array().parse(editPayload.edits)
           const scopes = new Set(['repository', ...result.bundle.contributors.map(entry => `contributor:${entry.contributor.id}`)])
           if (!statusMatches(next,result) || next.reportRef !== result.reportRef || edits.some(edit => edit.reportRef !== result.reportRef || !scopes.has(edit.scopeKey))) throw new ServiceError('invalid_response')
+          const source = receiptPayload ? zeroJamReceiptResponseSchema.parse(receiptPayload) : null
+          if (source && (source.sourceRevisionRef !== next.clientBinding?.sourceRevisionRef ||
+              source.receipt.commitSha !== result.bundle.context.snapshot.sha ||
+              source.receipt.repositoryUrl !== result.bundle.context.repository.url)) throw new ServiceError('invalid_response')
           if (!current()) return
           revisions.current = Object.fromEntries(edits.map(edit => [edit.scopeKey,edit.revision]))
-          setLoaded({result,edits});setError('')
+          setLoaded({result,edits,source});setError('')
           return
         }
         if (next.status === 'failed') {setError('');return}
@@ -117,12 +145,14 @@ export function SavedReportWorkspace() {
   }
 
   function open(job: AnalysisStatus) {
+    openedInitialAnalysis.current = true
     selectionVersion.current += 1
     revisions.current = {}
     setLoaded(null);setStatus(job);setTarget({...job});setError('')
   }
 
   async function enqueue(request: PublicRepositoryRequest) {
+    openedInitialAnalysis.current = true
     const version = ++selectionVersion.current
     setTarget(null);setLoaded(null);setStatus(null);setError('')
     try {
@@ -167,6 +197,10 @@ export function SavedReportWorkspace() {
             {status.status === 'succeeded' && !loaded && !error && <p>Loading the saved result…</p>}
             {error && <button className="button secondary" type="button" onClick={() => open(status)}>Retry selected analysis</button>}
           </div>}
+          {loaded?.source && <div><h2>Zero Jam submission</h2><p>
+            Accepted {new Date(loaded.source.receipt.acceptedAt).toLocaleString()} ·{' '}
+            <a href={loaded.source.receipt.repositoryUrl + '/commit/' + loaded.source.receipt.commitSha}>Submitted commit {loaded.source.receipt.commitSha.slice(0,12)}</a>
+          </p><p className={styles.muted}>Entry revision {loaded.source.sourceRevisionRef.slice(0,12)} · Pages build {loaded.source.receipt.pagesRunId}</p></div>}
           <IntegrationKeys />
         </>}
       </div>

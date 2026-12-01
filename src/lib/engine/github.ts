@@ -23,6 +23,7 @@ export interface PublicPinnedSnapshot { repositoryUrl: string; branch: string; s
 export interface PublicCollectionOptions {
   signal?: AbortSignal;
   selectedCommitSha?: string;
+  trustedRevision?: { repositoryId: string; sha: string };
   pinnedSnapshot?: PublicPinnedSnapshot;
   onSnapshot?: (snapshot: PublicPinnedSnapshot) => Promise<void>;
   failOnTransientError?: boolean;
@@ -31,6 +32,7 @@ export interface PublicCollectionOptions {
 }
 
 type GitHubRepoResponse = {
+  id?: number
   private?: boolean
   default_branch?: string
   html_url?: string
@@ -133,12 +135,17 @@ export class GitHubClient {
     if (repo.private !== false) throw new GitHubCollectionError(repo.private === true ? 'private_repository' : 'invalid_evidence', false, 'Report collection requires a verified public GitHub repository.')
     const pinned = options.pinnedSnapshot
     const selected = options.selectedCommitSha
-    if (selected !== undefined && (!isFullSha(selected) || pinned || options.onSnapshot)) throw new GitHubCollectionError('invalid_evidence', false, 'Invalid selected commit collection options.')
+    const trusted = options.trustedRevision
+    if (selected !== undefined && (!isFullSha(selected) || trusted || pinned || options.onSnapshot)) throw new GitHubCollectionError('invalid_evidence', false, 'Invalid selected commit collection options.')
     if (pinned && (pinned.repositoryUrl.toLowerCase() !== target.repoUrl.toLowerCase() || !isFullSha(pinned.sha) || !pinned.branch || !isValidDate(pinned.capturedAt) || pinned.kind !== 'analysis_time')) throw new GitHubCollectionError('invalid_evidence', false, 'Invalid pinned report snapshot.')
+    if (trusted && (!isFullSha(trusted.sha) || target.branch !== 'main' || (pinned && (pinned.sha !== trusted.sha || pinned.branch !== target.branch)) ||
+        !Number.isSafeInteger(repo.id) || String(repo.id) !== trusted.repositoryId)) {
+      throw new GitHubCollectionError('invalid_evidence', false, 'The current public repository or pinned snapshot does not match the trusted receipt.')
+    }
     const branch = pinned?.branch || target.branch || repo.default_branch
     if (!branch) throw new GitHubCollectionError('invalid_evidence', false, 'GitHub did not return a default branch. Select a branch explicitly.')
     const resolvedTarget = { ...target, branch, key: makeRepositoryKey(target.owner, target.name, branch) }
-    const branchHead = pinned?.sha ?? (await requestPage<{ commit?: { sha?: string } }>(`${base}/branches/${encodeURIComponent(branch)}`)).data.commit?.sha
+    const branchHead = pinned?.sha ?? trusted?.sha ?? (await requestPage<{ commit?: { sha?: string } }>(`${base}/branches/${encodeURIComponent(branch)}`)).data.commit?.sha
     if (!isFullSha(branchHead)) throw new GitHubCollectionError('invalid_evidence', false, 'GitHub returned an invalid branch head SHA.')
     if (selected && selected !== branchHead) {
       // GitHub can resolve a fork-only SHA under the named repository's commits URL.

@@ -1,5 +1,6 @@
 import type { PublicRepositoryBundle, PublicRepositoryRequest } from '@/lib/report/bundle-contract'
 import type { AnalysisErrorCode, AnalysisResult, AnalysisStatus, ClientBinding, FeedbackEdit, ErasureRequest, ErasureReceipt } from './contract'
+import type { ZeroJamReceipt } from './zero-jam-contract'
 
 export type ApiKeyScope = 'analyses:create' | 'analyses:read' | 'analyses:erase'
 export interface WorkspaceRecord { id: string; ownerUserId: string | null; customerRef: string; createdAt: string }
@@ -16,6 +17,7 @@ export interface PinnedSnapshot {
 export interface StoredJob {
   id: string; workspaceId: string; createdByKeyId: string | null;
   idempotencyKey: string; request: PublicRepositoryRequest; requestFingerprint: string;
+  zeroJamReceipt?: ZeroJamReceipt;
   clientBinding: ClientBinding | null; status: AnalysisStatus['status'];
   attemptCount: number; maxAttempts: number; nextAttemptAt: string | null;
   leaseToken: string | null; leaseGeneration: number; leaseExpiresAt: string | null;
@@ -34,6 +36,7 @@ export const DEFAULT_SERVICE_LIMITS: ServiceLimits = {
 export interface EnqueueAnalysisInput {
   workspaceId: string; createdByKeyId?: string | null; idempotencyKey: string;
   request: PublicRepositoryRequest; requestFingerprint: string;
+  zeroJamReceipt?: ZeroJamReceipt;
   clientBinding?: ClientBinding | null; limits?: Partial<ServiceLimits>;
 }
 export type EnqueueAnalysisResult =
