@@ -61,7 +61,7 @@ export interface ServiceStore {
   enqueueAnalysis(input: EnqueueAnalysisInput): Promise<EnqueueAnalysisResult>;
   replayAnalysis(input: EnqueueAnalysisInput): Promise<ReplayAnalysisResult>;
   getJob(workspaceId: string, jobId: string): Promise<StoredJob | null>;
-  listJobs(workspaceId: string, limit?: number, installationRef?: string): Promise<StoredJob[]>;
+  listJobs(workspaceId: string, limit?: number, installationRef?: string, excludeZeroJam?: boolean): Promise<StoredJob[]>;
   getResult(workspaceId: string, jobId: string): Promise<AnalysisResult | null>;
   getEdits(workspaceId: string, reportRef: string): Promise<FeedbackEdit[] | null>;
   saveEdit(input: { workspaceId: string; reportRef: string; actorUserId: string; scopeKey: string; expectedRevision: number; text: string | null }): Promise<{ kind: 'saved'; edit: FeedbackEdit } | { kind: 'conflict' | 'not_found' | 'invalid_scope' }>;

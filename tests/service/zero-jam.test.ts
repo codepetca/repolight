@@ -38,7 +38,7 @@ beforeEach(() => {
   store = {
     getWorkspaceForOwner: vi.fn().mockResolvedValue(workspace), findApiKey: vi.fn().mockResolvedValue(key),
     enqueueAnalysis: vi.fn(async input => ({ kind: 'accepted', job: job(input) })),
-    replayAnalysis: vi.fn(async input => ({ kind: 'replayed', job: job(input) })), getJob: vi.fn(),
+    replayAnalysis: vi.fn(async input => ({ kind: 'replayed', job: job(input) })), getJob: vi.fn(), listJobs: vi.fn(), getResult: vi.fn(),
   } as unknown as ServiceStore
 })
 afterEach(() => vi.unstubAllEnvs())
@@ -110,6 +110,28 @@ describe('Zero Game Jam service boundary', () => {
     expect(store.enqueueAnalysis).not.toHaveBeenCalled()
   })
 
+  it.each([null, binding.installationRef])('hides Jam jobs from read keys bound to %s', async installationRef => {
+    const api = createServiceApi(store, async () => ({ id: workspace.ownerUserId }))
+    expect((await api.createZeroJamAnalysis(post())).status).toBe(202)
+    const stored = { ...job(vi.mocked(store.enqueueAnalysis).mock.calls[0][0]), status: 'succeeded' as const }
+    const ordinaryId = '44444444-4444-4444-8444-444444444444'
+    vi.mocked(store.getJob).mockResolvedValue(stored)
+    vi.mocked(store.listJobs).mockResolvedValue([stored, { ...stored, id: ordinaryId, zeroJamReceipt: undefined }])
+    key.scopes = ['analyses:read']
+    key.installationRef = installationRef
+    const apiRead = new Request(origin, { headers: { authorization } })
+    expect((await api.status(apiRead, id)).status).toBe(404)
+    expect((await api.result(apiRead, id)).status).toBe(404)
+    expect(store.getResult).not.toHaveBeenCalled()
+    const keyList = await (await api.list(apiRead)).json()
+    expect(keyList.analyses.map((analysis: { analysisId: string }) => analysis.analysisId)).toEqual([ordinaryId])
+    expect(store.listJobs).toHaveBeenLastCalledWith(workspace.id, 50, installationRef ?? undefined, true)
+    const sessionRead = new Request(origin)
+    expect((await api.status(sessionRead, id)).status).toBe(200)
+    const ownerList = await (await api.list(sessionRead)).json()
+    expect(ownerList.analyses.map((analysis: { analysisId: string }) => analysis.analysisId)).toEqual([id, ordinaryId])
+  })
+
   it('shows a trusted receipt only through its workspace owner session', async () => {
     const api = createServiceApi(store, async () => ({ id: workspace.ownerUserId }))
     const saved = await api.createZeroJamAnalysis(post())
@@ -131,7 +153,7 @@ describe('Zero Game Jam service boundary', () => {
 function github(repositoryId = 12345, historySha = commitSha, isPrivate = false) {
   const fetchImpl = vi.fn(async (input: string | URL | Request) => {
     const url = new URL(String(input))
-    if (url.pathname === '/repos/sample-student/sky-hop') return Response.json({ id: repositoryId, private: isPrivate, default_branch: 'new-default' })
+    if (url.pathname === '/repositories/12345') return Response.json({ id: repositoryId, private: isPrivate, default_branch: 'new-default', full_name: 'sample-student/renamed-sky-hop' })
     if (url.pathname.endsWith('/commits')) return Response.json([{ sha: historySha, parents: [], commit: { author: { date: fixture.period.startAt }, message: 'Build game' } }])
     if (url.pathname.endsWith(`/commits/${commitSha}`)) return Response.json({ sha: commitSha, files: [] })
     return new Response('', { status: 404 })
@@ -143,7 +165,7 @@ function github(repositoryId = 12345, historySha = commitSha, isPrivate = false)
 describe('trusted exact revision collection', () => {
   const target = makeRepositoryTarget(receipt.repositoryUrl, 'main')!
   const trustedRevision = { repositoryId: receipt.repositoryId, sha: receipt.commitSha }
-  it('collects the receipt SHA with an analysis timestamp even after the default branch changes', async () => {
+  it('collects the receipt SHA with an analysis timestamp even after the default branch and repository name change', async () => {
     const { client, urls } = github()
     const onSnapshot = vi.fn()
     const evidence = await client.collectPublicReportEvidence(target, { trustedRevision, onSnapshot })
@@ -152,10 +174,15 @@ describe('trusted exact revision collection', () => {
     expect(evidence.events.map(record => record.externalId)).toEqual([commitSha])
     expect(onSnapshot).toHaveBeenCalledWith({ repositoryUrl: target.repoUrl, branch: 'main', ...evidence.snapshot })
     expect(urls().filter(url => url.pathname.endsWith('/commits')).map(url => url.searchParams.get('sha'))).toEqual([commitSha])
-    expect(urls().some(url => /\/(branches|compare)\//.test(url.pathname))).toBe(false)
+    expect(urls().map(url => url.pathname)).toEqual([
+      '/repositories/12345', '/repositories/12345/commits', `/repositories/12345/commits/${commitSha}`,
+    ])
   })
 
   it('rejects a replaced or private repository, a mismatched first commit and a wrong pinned SHA', async () => {
+    const invalidId = github()
+    await expect(invalidId.client.collectPublicReportEvidence(target, { trustedRevision: { ...trustedRevision, repositoryId: '../other' } })).rejects.toMatchObject({ code: 'invalid_evidence' })
+    expect(invalidId.urls()).toHaveLength(0)
     const wrongId = github(888)
     await expect(wrongId.client.collectPublicReportEvidence(target, { trustedRevision })).rejects.toMatchObject({ code: 'invalid_evidence' })
     expect(wrongId.urls()).toHaveLength(1)

@@ -129,18 +129,22 @@ export class GitHubClient {
       if (++requestCount > 600 || Date.now() >= deadline) throw new GitHubCollectionError('collection_limit', false, 'Report collection request or two-minute time budget reached. Retry collection or narrow the repository history.')
       return this.requestPublicPage<T>(path, bodyBudget, options.signal, opts)
     }
-    const base = `/repos/${encodeURIComponent(target.owner)}/${encodeURIComponent(target.name)}`
-    const repo = (await requestPage<GitHubRepoResponse>(base, { allowNotFoundMessage: true })).data
-    // Require an affirmative public response even when an optional token can see private repos.
-    if (repo.private !== false) throw new GitHubCollectionError(repo.private === true ? 'private_repository' : 'invalid_evidence', false, 'Report collection requires a verified public GitHub repository.')
     const pinned = options.pinnedSnapshot
     const selected = options.selectedCommitSha
     const trusted = options.trustedRevision
     if (selected !== undefined && (!isFullSha(selected) || trusted || pinned || options.onSnapshot)) throw new GitHubCollectionError('invalid_evidence', false, 'Invalid selected commit collection options.')
     if (pinned && (pinned.repositoryUrl.toLowerCase() !== target.repoUrl.toLowerCase() || !isFullSha(pinned.sha) || !pinned.branch || !isValidDate(pinned.capturedAt) || pinned.kind !== 'analysis_time')) throw new GitHubCollectionError('invalid_evidence', false, 'Invalid pinned report snapshot.')
-    if (trusted && (!isFullSha(trusted.sha) || target.branch !== 'main' || (pinned && (pinned.sha !== trusted.sha || pinned.branch !== target.branch)) ||
-        !Number.isSafeInteger(repo.id) || String(repo.id) !== trusted.repositoryId)) {
-      throw new GitHubCollectionError('invalid_evidence', false, 'The current public repository or pinned snapshot does not match the trusted receipt.')
+    if (trusted && (!/^[1-9][0-9]{0,19}$/.test(trusted.repositoryId) || !isFullSha(trusted.sha) || target.branch !== 'main' ||
+        (pinned && (pinned.sha !== trusted.sha || pinned.branch !== target.branch)))) {
+      throw new GitHubCollectionError('invalid_evidence', false, 'Invalid trusted receipt or pinned report snapshot.')
+    }
+    // Keep every receipt-backed request on the same GitHub repository, even when a slug is reused.
+    const base = trusted ? `/repositories/${trusted.repositoryId}` : `/repos/${encodeURIComponent(target.owner)}/${encodeURIComponent(target.name)}`
+    const repo = (await requestPage<GitHubRepoResponse>(base, { allowNotFoundMessage: true })).data
+    // Require an affirmative public response even when an optional token can see private repos.
+    if (repo.private !== false) throw new GitHubCollectionError(repo.private === true ? 'private_repository' : 'invalid_evidence', false, 'Report collection requires a verified public GitHub repository.')
+    if (trusted && (!Number.isSafeInteger(repo.id) || String(repo.id) !== trusted.repositoryId)) {
+      throw new GitHubCollectionError('invalid_evidence', false, 'GitHub returned a different repository from the trusted receipt.')
     }
     const branch = pinned?.branch || target.branch || repo.default_branch
     if (!branch) throw new GitHubCollectionError('invalid_evidence', false, 'GitHub did not return a default branch. Select a branch explicitly.')
@@ -409,7 +413,8 @@ export class GitHubClient {
 
   /** Public collection has independent streaming byte caps and typed, content-free failures. */
   private async requestPublicPage<T>(path: string, budget: { bytes: number; maxResponseBytes: number; maxTotalBytes: number }, signal?: AbortSignal, opts: { allowNotFoundMessage?: boolean } = {}): Promise<{ data: T; headers: Headers }> {
-    if (!path.startsWith('/repos/') || path.startsWith('//') || path.includes('\\')) throw new GitHubCollectionError('invalid_evidence', false, 'Unsafe GitHub API path.')
+    const receiptPath = /^\/repositories\/[1-9][0-9]{0,19}(?:\/commits(?:\/[a-fA-F0-9]{40})?)?(?:\?|$)/.test(path)
+    if ((!path.startsWith('/repos/') && !receiptPath) || path.includes('\\')) throw new GitHubCollectionError('invalid_evidence', false, 'Unsafe GitHub API path.')
     const controller = new AbortController()
     const timer = setTimeout(() => controller.abort(), 15_000)
     const combined = signal ? AbortSignal.any([signal, controller.signal]) : controller.signal
