@@ -11,6 +11,8 @@ import type { LeaseIdentity, ServiceStore, StoredJob, WorkspaceRecord } from '@/
 import { buildPublicRepositoryBundle } from '@/lib/report/bundle-build'
 import { makeRepositoryTarget } from '@/lib/engine/repo'
 import { sampleSha, skyHopInput } from '../../fixtures/reports/sky-hop'
+import { legacySkyHopRuleFeedback } from '../../fixtures/reports/legacy-sky-hop-rule-feedback'
+import type { ScopeRuleFeedback } from '@/lib/report/bundle-contract'
 
 const target = process.env.REPOLIGHT_TEST_DATABASE_URL
 if (target) {
@@ -68,10 +70,14 @@ describe.skipIf(!target)('durable service store against disposable PostgreSQL', 
     expect(result?.workspaceId).toBe(workspace.id)
     return result!
   }
-  async function completed() {
+  async function completed(rulesVersion: ScopeRuleFeedback['rulesVersion'] = '1.2.0') {
     const running = await claimed()
     expect(await store.pinSnapshot(lease(running), snapshot())).toBe(true)
     const result = bundle(running)
+    if (rulesVersion === '1.1.0') {
+      result.overview.ruleFeedback = legacySkyHopRuleFeedback()
+      result.contributors[0].analysis.ruleFeedback = legacySkyHopRuleFeedback()
+    }
     expect(await store.completeAnalysis(lease(running), { bundle: result, reportDigest: digest(result) })).toBe(true)
     return running
   }
@@ -228,12 +234,15 @@ describe.skipIf(!target)('durable service store against disposable PostgreSQL', 
     expect(await store.findApiKey(expiredId)).toBeNull()
     expect((await enqueue(b,randomUUID(),{ createdByKeyId:expiredId })).kind).toBe('unauthorized')
   })
-  it('stores revisioned scope edits separately and rejects foreign owners, scopes and stale races', async () => {
-    const running = await completed()
+  it.each(['1.1.0', '1.2.0'] as const)('stores revisioned edits separately for rules %s and rejects foreign owners, scopes and stale races', async version => {
+    const running = await completed(version)
     const original = await store.getResult(a.id,running.id)
+    expect(original?.bundle.overview.ruleFeedback.rulesVersion).toBe(version)
     const input = { workspaceId:a.id,reportRef:running.id,actorUserId:owners[0],scopeKey:'repository',expectedRevision:0,text:'Teacher revision' }
     const raced = await Promise.all([store.saveEdit(input),store.saveEdit({ ...input,text:'Other edit' })])
-    expect(raced.filter(value=>value.kind==='saved')).toHaveLength(1)
+    const saved = raced.filter(value => value.kind === 'saved')
+    expect(saved).toHaveLength(1)
+    expect(await store.getEdits(a.id, running.id)).toEqual([saved[0].edit])
     expect(raced.filter(value=>value.kind==='conflict')).toHaveLength(1)
     expect(await store.saveEdit({ ...input,scopeKey:'contributor:not-present' })).toEqual({ kind:'invalid_scope' })
     expect(await store.saveEdit({ ...input,actorUserId:owners[1] })).toEqual({ kind:'not_found' })

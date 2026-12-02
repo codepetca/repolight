@@ -89,7 +89,7 @@ The local public-report flow now feeds this contract through a separate snapshot
 
 The existing student-specific v2 report remains supported unchanged. A separate bundle (`schemaVersion: 1.0`) exposes scope-neutral repository and contributor reports without relabeling repository totals as student work. Its executable schemas/types are in `src/lib/report/bundle-contract.ts`.
 
-A bundle contains shared `context` (repository, snapshot, period, schedule, baseline, exclusions and metrics version), `collectionCoverage`, requested-user `selection`, a repository `overview`, and every included `contributors` entry. Each scope has `facts` and scope-specific rule feedback (`rulesVersion: 1.1.0`). Scope metrics use `commits`, not `studentCommits`. Timeline, heatmap, coverage, unavailable push timing and optional interpretation retain their evidence semantics.
+A bundle contains shared `context` (repository, snapshot, period, schedule, baseline, exclusions and metrics version), `collectionCoverage`, requested-user `selection`, a repository `overview`, and every included `contributors` entry. Each scope has `facts` and scope-specific rule feedback. New bundles use `rulesVersion: 1.2.0`. Readers also accept saved `1.1.0` feedback with its original observations, draft, and saved result digest. The student-specific v2 report continues to use rule version `1.0.0`. Scope metrics use `commits` for the count. Timeline, heatmap, coverage, unavailable push timing and optional interpretation retain their evidence semantics.
 
 The public repository request uses one optional `githubUsername`. Missing/blank input chooses the overview. A normalized linked-account match chooses that contributor; malformed input or no included match chooses the overview with an explicit notice. A missing match describes collected evidence within the period/exclusion policy, not whether an account exists. The owner of a repository is never implicitly selected as the student. Shared dates/timezone, baseline and exclusion limits remain enforced.
 
@@ -98,6 +98,23 @@ Collection runs once per analysis. Eligible evidence is partitioned: each includ
 GitHub account type metadata labels users/bots when available; this does not verify who operated the account. Bots are visible and included unless an explicit exclusion removes them; repository totals must not be described as human/student-only work. Missing/conflicting account metadata remains unknown.
 
 Teacher edits are a consumer-owned map keyed by scope. Switching scope, summary or evidence preserves them; explicit restore changes only that scope; a new analysis gets a new edit map. JSON export retains the complete bundle and keyed edits regardless of visible scope. No AI generation is required for this contract.
+
+### Scoped coaching rules 1.2.0
+
+These provisional thresholds apply separately to the repository overview and each contributor. They produce workflow suggestions from observed evidence.
+
+| Rule ID | When the observation is included |
+| --- | --- |
+| `generic-messages` | At least two commit subjects match the exact generic-label list, such as “update” or “fix”, and they account for at least 25% of included commits in the scope. Only the subject line is matched. |
+| `scheduled-gap` | Of at least five confirmed planned project dates, at least two consecutive dates fall strictly between adjacent dated checkpoints and make up at least 25% of all confirmed planned dates in the selected period. The longest such gap supplies the count and the commits at either end. A commit on an unscheduled date can bracket or break a gap. Dates before the first or after the last checkpoint never enter the gap numerator. |
+| `concentration` | At least four dated commits qualify, and more than half have author timestamps in the last quarter of the selected period. The cutoff is 75% of elapsed time from the start instant to the end instant, inclusive at the cutoff and exclusive at the end. |
+| `large-change` | One commit accounts for more than half of the scope’s included added and deleted source lines. The scope needs at least 40 eligible changed lines in total and at least two commits with five or more eligible changed lines each. A reviewed baseline, complete and fully dated history, and complete file evidence are required. |
+
+Both timing questions require a reviewed baseline and fully dated, complete history from a snapshot captured at or after the selected end. If configured path exclusions depend on file evidence, they also require complete files. Callers supply `scheduledProjectDates` only for confirmed project opportunities and use `null` when no explicit schedule is available. Under `1.2.0`, `summary.longestScheduledGap` additionally requires five confirmed dates and two distinct active local dates. When those conditions hold, the run count can be zero or below the coaching threshold. Otherwise it is `null`.
+
+When both timing questions qualify, the report keeps both observations and their evidence. The draft uses the gap only if it covers at least half the planned dates and fewer than 75% of included commits have author dates in the final quarter. It uses the final-quarter question in the other cases where both qualify.
+
+Source-line shares use the same eligible file changes for both parts of the fraction, after the report’s configured exclusions. The rule counts recognized source and interface file extensions, including common test, style, and shader files. It skips dependency and output paths such as `node_modules`, `.venv`, `site-packages`, `Library/PackageCache`, `build` and `dist` at any depth, plus known generated filenames, minified files, lockfiles, documentation, media and unknown file types. The heatmap and commit totals retain their existing file eligibility and can include differences outside this rule’s source-line calculation.
 
 ### Local reviewer-selected commit
 

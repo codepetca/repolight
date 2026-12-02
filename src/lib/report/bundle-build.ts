@@ -53,7 +53,7 @@ export function buildPublicRepositoryBundle(raw: PublicRepositoryBuildInput): Pu
   }
   const analyze = (scope: ScopeAnalysis['scope'], commits: typeof included): ScopeAnalysis => {
     const facts = calculateScopeFacts(input, commits)
-    return { scope, facts, ruleFeedback: buildScopeRuleFeedback(context, facts, scope) }
+    return { scope, facts, ruleFeedback: buildScopeRuleFeedback(context, facts) }
   }
   const descriptors = [...partition.entries()].map(([key, commits]) => {
     const kind: ContributorDescriptor['kind'] = key.startsWith('github:') ? 'github_account' : key.startsWith('email:') ? 'unlinked_email' : 'unknown_author'

@@ -239,12 +239,16 @@ function localDate(instant: string, timezone: string) {
 }
 
 function SummaryStats({result}: {result: DisplayResult}) {
-  const {report, ruleFeedback: {summary}} = result.analysis
+  const {report, ruleFeedback: {summary, rulesVersion}} = result.analysis
   const available = report.metrics.commits.status !== 'unavailable'
   const dated = available && (report.commits.length === 0 || report.timeline.length > 0)
+  const usesSubjects = rulesVersion === '1.2.0'
+  const label = usesSubjects ? 'Generic subject share' : 'Generic-message share'
+  const unit = usesSubjects ? 'commit subjects' : 'messages'
+  const definition = usesSubjects ? 'Exact generic-label matches on commit subjects' : 'Exact generic-label rules; not a grammar score'
   return <dl className={styles.summaryStats}>
     <div><dt>Observed active days</dt><dd>{dated ? summary.activeDays : 'Unavailable'}</dd><small>{report.metrics.commits.status === 'partial' || report.activity.undatedCommitCount ? 'Partial evidence · dated commits only' : 'Local dates with included commits'}</small></div>
-    <div><dt>Generic-message share</dt><dd>{available && summary.messageCount ? `${Math.round(summary.genericMessageCount / summary.messageCount * 100)}% · ${summary.genericMessageCount} / ${summary.messageCount} messages` : 'Unavailable'}</dd><small>{report.metrics.commits.status === 'partial' ? 'Partial evidence · exact generic-label rules' : 'Exact generic-label rules; not a grammar score'}</small></div>
+    <div><dt>{label}</dt><dd>{available && summary.messageCount ? `${Math.round(summary.genericMessageCount / summary.messageCount * 100)}% · ${summary.genericMessageCount} / ${summary.messageCount} ${unit}` : 'Unavailable'}</dd><small>{report.metrics.commits.status === 'partial' ? 'Partial evidence · exact generic-label rules' : definition}</small></div>
   </dl>
 }
 
@@ -361,7 +365,8 @@ function Heatmap({ report }: { report: ReportView }) {
 
 function CommitEvidence({ result }: { result: DisplayResult }) {
   const { report, ruleFeedback } = result.analysis
-  return <section className={styles.panel} aria-labelledby="commits-heading"><div className={styles.sectionHead}><div><h2 id="commits-heading">Commit evidence</h2><p>{ruleFeedback.summary.activeDays} observed active dates · {ruleFeedback.summary.genericMessageCount} of {ruleFeedback.summary.messageCount} messages match generic-message rules.</p></div></div>
+  const matchingEvidence = ruleFeedback.rulesVersion === '1.2.0' ? 'commit subjects match exact generic labels.' : 'messages match generic-message rules.'
+  return <section className={styles.panel} aria-labelledby="commits-heading"><div className={styles.sectionHead}><div><h2 id="commits-heading">Commit evidence</h2><p>{ruleFeedback.summary.activeDays} observed active dates · {ruleFeedback.summary.genericMessageCount} of {ruleFeedback.summary.messageCount} {matchingEvidence}</p></div></div>
     <div className={styles.tableScroll}><table className={styles.table}><caption>Commit evidence</caption><thead><tr><th scope="col">Commit / author date</th><th scope="col">Message</th><th scope="col">Observed files</th><th scope="col">Observed + / −</th></tr></thead><tbody>{report.commits.map(commit => <tr key={commit.sha}><td><a href={commit.url} target="_blank" rel="noreferrer">{commit.sha.slice(0, 7)} ↗</a><small className={styles.block}>{commit.authoredAt ? new Intl.DateTimeFormat('en-CA', { timeZone: report.period.timezone, dateStyle: 'medium', timeStyle: 'short' }).format(new Date(commit.authoredAt)) : 'Author date unknown'}</small></td><td className={styles.message}>{commit.message || '(empty message)'}</td><td>{commit.files.length}{report.coverage.files !== 'complete' ? ' observed' : ''}</td><td>{commit.additions ?? '?'} / {commit.deletions ?? '?'}</td></tr>)}</tbody></table></div>
     {!report.commits.length && <p>No included commits were observed.</p>}
   </section>

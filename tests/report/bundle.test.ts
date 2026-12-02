@@ -1,10 +1,14 @@
 import { describe, expect, it, vi } from 'vitest'
 import { skyHopInput, sampleSha } from '../../fixtures/reports/sky-hop'
+import { legacySkyHopRuleFeedback } from '../../fixtures/reports/legacy-sky-hop-rule-feedback'
 import { buildPublicRepositoryBundle } from '@/lib/report/bundle-build'
 import { publicRepositoryBundleSchema, publicRepositoryRequestSchema } from '@/lib/report/bundle-contract'
 import { analyzePublicRepositoryBundle } from '@/lib/report/bundle-analyze'
 import { GitHubClient } from '@/lib/engine/github'
 import { makeRepositoryTarget } from '@/lib/engine/repo'
+import { analysisResultSchema } from '@/lib/service/contract'
+import { digestJson } from '@/lib/service/http'
+import { buildInterpretationCitations } from '@/lib/interpretation/citations'
 
 function input() {
   const fixture = skyHopInput()
@@ -12,6 +16,25 @@ function input() {
 }
 
 describe('contributor bundles', () => {
+  it('round-trips old and new saved results with their authored drafts, report digests and citation semantics', () => {
+    const value = input()
+    const ref = '5cab1683-eb94-40eb-ac35-8942850e9ead'
+    const current = buildPublicRepositoryBundle({ ...value, bundleRef: ref })
+    const legacy = structuredClone(current)
+    legacy.overview.ruleFeedback = legacySkyHopRuleFeedback()
+    legacy.contributors[0].analysis.ruleFeedback = legacySkyHopRuleFeedback()
+    const legacyDigest = '5c03ec684b96616e982f7c214583b22aef1d77bd014321466e89e08bbb2d4233'
+    expect(digestJson(legacy)).toBe(legacyDigest)
+    for (const [bundle, reportDigest] of [[legacy, legacyDigest], [current, digestJson(current)]] as const) {
+      const saved = { schemaVersion: '1.0', analysisId: ref, requestFingerprint: 'a'.repeat(64), clientBinding: null, reportRef: ref, reportDigest, bundle }
+      const parsed = analysisResultSchema.parse(JSON.parse(JSON.stringify(saved)))
+      expect(parsed).toEqual(saved)
+      expect(digestJson(parsed.bundle)).toBe(reportDigest)
+    }
+    const gap = (bundle: typeof current) => buildInterpretationCitations(bundle, 'repository').find(cite => cite.sourceKey === 'rules.longestScheduledGap')
+    expect(gap(legacy)).toMatchObject({ label: 'Consecutive scheduled dates without a dated commit', value: 1, status: 'available' })
+    expect(gap(current)).toMatchObject({ label: 'Longest run of planned dates between dated checkpoints', value: null, status: 'unavailable' })
+  })
   it('partitions one overview into linked, unlinked and unknown buckets without guessing aliases', () => {
     const value = input()
     value.evidence.events = value.evidence.events.slice(0, 6).map((event, index) => ({ ...event, githubLogin: index < 2 ? index ? 'OTHER' : '@Sample-Student' : null, authorEmail: index < 4 ? 'private@example.test' : index === 4 ? 'second@example.test' : null }))
