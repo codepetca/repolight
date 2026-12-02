@@ -12,9 +12,11 @@ export function buildInterpretationCitations(bundle: PublicRepositoryBundle, sco
   const countStatus = scope.facts.metrics.commits.status
   add('activity.activeDays', 'Observed active local dates', countStatus === 'unavailable' ? null : scope.ruleFeedback.summary.activeDays, scope.facts.activity.undatedCommitCount && countStatus === 'available' ? 'partial' : countStatus)
   add('activity.undatedCommits', 'Included commits without author dates', scope.facts.activity.undatedCommitCount, countStatus)
-  const summary = scope.ruleFeedback.summary
-  add('rules.genericMessageShare', 'Messages matching exact generic-label rules', summary.messageCount ? Math.round(summary.genericMessageCount / summary.messageCount * 10000) / 10000 : null, summary.messageCount ? countStatus : 'unavailable')
-  add('rules.longestScheduledGap', 'Consecutive scheduled dates without a dated commit', summary.longestScheduledGap, summary.longestScheduledGap === null ? 'unavailable' : 'available')
+  const { summary, rulesVersion } = scope.ruleFeedback
+  const messageLabel = rulesVersion === '1.2.0' ? 'Commit subjects matching exact generic-label rules' : 'Messages matching exact generic-label rules'
+  const gapLabel = rulesVersion === '1.2.0' ? 'Longest run of planned dates between dated checkpoints' : 'Consecutive scheduled dates without a dated commit'
+  add('rules.genericMessageShare', messageLabel, summary.messageCount ? Math.round(summary.genericMessageCount / summary.messageCount * 10000) / 10000 : null, summary.messageCount ? countStatus : 'unavailable')
+  add('rules.longestScheduledGap', gapLabel, summary.longestScheduledGap, summary.longestScheduledGap === null ? 'unavailable' : 'available')
   add('coverage.history', 'Collected history coverage', scope.facts.coverage.history, scope.facts.coverage.history === 'complete' ? 'available' : scope.facts.coverage.history)
   add('coverage.files', 'Collected file coverage', scope.facts.coverage.files, scope.facts.coverage.files === 'complete' ? 'available' : scope.facts.coverage.files)
   add('baseline.status', 'Starter-history review', bundle.context.baseline.status, bundle.context.baseline.status === 'applied' ? 'available' : 'partial')

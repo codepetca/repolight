@@ -7,7 +7,8 @@ export type ReportContext = Pick<RepositoryReport, 'metricsVersion' | 'repositor
 export type ScopeMetrics = Omit<RepositoryReport['metrics'], 'studentCommits'> & { commits: RepositoryReport['metrics']['studentCommits'] }
 export type ScopeFacts = Pick<RepositoryReport, 'coverage' | 'activity' | 'commits' | 'timeline' | 'heatmap' | 'pushActivity' | 'interpretation'> & { metrics: ScopeMetrics }
 export type ContributorDescriptor = { id: string; kind: 'github_account' | 'unlinked_email' | 'unknown_author'; githubLogin: string | null; label: string; accountType: 'user' | 'bot' | 'unknown' }
-export type ScopeRuleFeedback = Omit<RuleFeedback, 'rulesVersion'> & { rulesVersion: '1.1.0' }
+const scopeRulesVersionSchema = z.enum(['1.1.0', '1.2.0'])
+export type ScopeRuleFeedback = Omit<RuleFeedback, 'rulesVersion'> & { rulesVersion: z.infer<typeof scopeRulesVersionSchema> }
 export type ScopeAnalysis = { scope: { kind: 'repository' } | { kind: 'contributor'; contributorId: string }; facts: ScopeFacts; ruleFeedback: ScopeRuleFeedback }
 export interface PublicRepositoryBundle {
   schemaVersion: '1.0'; bundleRef: string; context: ReportContext; collectionCoverage: RepositoryReport['coverage'];
@@ -32,7 +33,7 @@ const factsSchema = z.object({
 }).strict()
 const text = z.string().min(1)
 const ruleFeedbackSchema = z.object({
-  rulesVersion: z.literal('1.1.0'),
+  rulesVersion: scopeRulesVersionSchema,
   observations: z.array(z.object({ id: text, ruleId: text, kind: z.enum(['strength', 'improvement', 'review_question', 'limitation']), text,
     evidence: z.array(z.object({ commitSha: z.string().regex(/^[a-f0-9]{40}$/), path: text.nullable() }).strict()).max(5),
   }).strict().refine(observation => observation.kind === 'limitation' || observation.evidence.length > 0, 'Rule observations need evidence.')),
