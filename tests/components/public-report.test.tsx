@@ -7,6 +7,8 @@ import type { RepositoryReport } from '@/lib/report/contract'
 import { buildRepositoryReport } from '@/lib/report/build'
 import { buildRuleFeedback } from '@/lib/report/rules'
 import { calculateScopeFacts } from '@/lib/report/calculations'
+import { buildPublicRepositoryBundle } from '@/lib/report/bundle-build'
+import { makeRepositoryTarget } from '@/lib/engine/repo'
 import { skyHopInput } from '../../fixtures/reports/sky-hop'
 
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); vi.restoreAllMocks(); vi.useRealTimers() })
@@ -59,6 +61,23 @@ async function submitSample() {
 }
 
 describe('PublicReportWorkspace', () => {
+  it('labels generic-subject counts in the summary and evidence for new scoped reports', async () => {
+    const fixture = skyHopInput()
+    const bundle = buildPublicRepositoryBundle({
+      bundleRef: fixture.reportRef,
+      settings: { repositoryUrl: fixture.repositoryUrl, period: fixture.period, scheduledProjectDates: null, exclusions: fixture.exclusions, baselineReviewed: true },
+      evidence: { target: makeRepositoryTarget(fixture.repositoryUrl, fixture.branch)!, snapshot: fixture.snapshot, events: fixture.events, coverage: fixture.coverage },
+    })
+    mockBundle(bundle)
+    render(<PublicReportWorkspace />)
+    fireEvent.change(screen.getByLabelText('Public GitHub repository'), { target: { value: fixture.repositoryUrl } })
+    fireEvent.click(screen.getByRole('button', { name: 'Analyze public repository' }))
+    await screen.findByText('Generic subject share')
+    expect(screen.getByText('33% · 4 / 12 commit subjects')).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'View evidence' }))
+    expect(screen.getByText('6 observed active dates · 4 of 12 commit subjects match exact generic labels.')).toBeTruthy()
+  })
+
   it('keeps dated heatmap gaps unknown when complete file evidence includes an undated commit', async () => {
     const input = skyHopInput()
     input.events[0].authoredAt = undefined
@@ -189,6 +208,7 @@ describe('PublicReportWorkspace', () => {
     fireEvent.change(feedback, { target: { value: 'My reviewed feedback.' } })
     fireEvent.click(screen.getByRole('button', {name:'View evidence'}))
     expect(screen.getByRole('table', { name: 'Commit evidence' })).toBeTruthy()
+    expect(screen.getByText('6 observed active dates · 4 of 12 messages match generic-message rules.')).toBeTruthy()
     fireEvent.change(screen.getByLabelText('Filter file paths'), {target:{value:'Player.java'}})
     const fileTable = screen.getByRole('table', {name:/Observed file changes/}) as HTMLTableElement
     expect(fileTable.tBodies[0].rows).toHaveLength(1)

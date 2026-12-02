@@ -6,12 +6,12 @@ export const RULE_THRESHOLDS = { genericMessageShare: 0.25, concentratedDayShare
 const genericMessage = /^(?:update(?:s| files?)?|fix(?:es| bugs?)?|changes?|work|wip|progress|done|final|polish|stuff|test|initial commit)[.!\s]*$/i
 const scopeThresholds = {
   genericSubjects: 2, genericShare: 0.25,
-  plannedDates: 5, missedDates: 2, missedShare: 0.25,
-  timingCommits: 4, finalQuarterShare: 0.5,
+  plannedDates: 5, missedDates: 2, missedShare: 0.25, strongMissedShare: 0.5,
+  timingCommits: 4, finalQuarterShare: 0.5, strongFinalQuarterShare: 0.75,
   sourceLines: 40, sourceCheckpoints: 2, linesPerCheckpoint: 5, dominantSourceShare: 0.5,
 } as const
 
-const generatedDirectory = /(?:^|\/)(?:build|dist|coverage|generated|node_modules|vendor|target|out|bin|obj|\.next|\.nuxt|\.svelte-kit)\//i
+const generatedDirectory = /(?:^|\/)(?:build|dist|coverage|generated|node_modules|vendor|target|out|bin|obj|\.next|\.nuxt|\.svelte-kit|\.venv|site-packages|library\/packagecache)\//i
 const generatedFile = /(?:\.min\.(?:js|mjs|cjs|css)|(?:^|[._/])generated\.[^/]+|\.g\.(?:cs|dart)|\.designer\.cs)$/i
 const sourceExtensions = new Set([
   'java', 'kt', 'kts', 'scala', 'groovy', 'clj', 'cljs', 'cljc', 'cs', 'fs', 'fsx', 'vb',
@@ -46,39 +46,38 @@ function calculateRuleFeedback(report: RuleFacts, identityAvailable: boolean, co
   const generic = report.commits.filter(commit => genericMessage.test((context ? commit.message.split('\n', 1)[0] : commit.message).trim()))
   const datedComplete = report.coverage.history === 'complete' && identityAvailable && report.activity.undatedCommitCount === 0
   const active = new Set(report.timeline.map(point => point.date))
-  const schedule = report.scheduledProjectDates
   if (report.coverage.history !== 'complete' || report.coverage.files !== 'complete' || report.baseline.status !== 'applied' || report.activity.undatedCommitCount) {
     add('coverage', 'limitation', 'This report describes collected, attributable evidence. Incomplete collection, missing dates or unreviewed starter history limit conclusions; partial values are not exact totals.')
   }
   if (!n) add('no-commits', 'limitation', context ? 'No included commits were observed in this scope and period. Check dates, exclusions and collection status before drawing conclusions.' : 'No included commits matched the configured identity and period. Check the login, dates, exclusions and collection status before drawing conclusions.')
   if (n) add('activity', 'strength', `The collected history contains ${n} included commit${n === 1 ? '' : 's'} across ${active.size} dated day${active.size === 1 ? '' : 's'}. This records checkpoints, not time spent.`, commitEvidence(report.commits))
 
-  let longestScheduledGap: number | null
   if (context) {
     if (generic.length >= scopeThresholds.genericSubjects && generic.length / n >= scopeThresholds.genericShare) {
       add('generic-messages', 'improvement', `${generic.length} of ${n} included commits use a generic subject such as “update” or “fix”. Name the specific behavior or problem changed so the history is easier to follow.`, commitEvidence(generic))
     }
-    longestScheduledGap = addScopedReviewQuestions(report, context, datedComplete, add)
-  } else {
-    if (n && generic.length / n >= RULE_THRESHOLDS.genericMessageShare) {
-      add('generic-messages', 'improvement', `${generic.length} of ${n} messages use a generic label such as “update” or “fix” (rule: at least 25%). Name the specific behavior or problem changed so the history is easier to follow.`, commitEvidence(generic))
-    }
-    longestScheduledGap = addLegacyReviewQuestions(report, datedComplete ? schedule : null, active, add)
+  } else if (n && generic.length / n >= RULE_THRESHOLDS.genericMessageShare) {
+    add('generic-messages', 'improvement', `${generic.length} of ${n} messages use a generic label such as “update” or “fix” (rule: at least 25%). Name the specific behavior or problem changed so the history is easier to follow.`, commitEvidence(generic))
   }
+  const { longestScheduledGap, skipDraftRule } = context
+    ? addScopedReviewQuestions(report, context, datedComplete, add)
+    : { longestScheduledGap: addLegacyReviewQuestions(report, datedComplete ? report.scheduledProjectDates : null, active, add), skipDraftRule: null }
   add('push-timing', 'limitation', 'This history shows commit author dates, not when commits were pushed. Regular pushing and work duration cannot be verified from this report.')
-  const feedback = observations.filter(item => item.kind !== 'limitation').map(item => item.text)
+  const feedback = observations.filter(item => item.kind !== 'limitation' && item.ruleId !== skipDraftRule).map(item => item.text)
   if (!feedback.length) feedback.push('There is not enough attributable history to draft workflow feedback. Check the report limitations and configuration.')
   if (observations.some(item => item.ruleId === 'coverage')) feedback.unshift('Some evidence is incomplete or starter history has not been reviewed; treat these observations as provisional.')
   return { observations, summary: { activeDays: active.size, genericMessageCount: generic.length, messageCount: n, longestScheduledGap }, feedbackDraft: feedback.join('\n\n') }
 }
 
-function addScopedReviewQuestions(report: RuleFacts, context: ReportContext, datedComplete: boolean, add: AddObservation): number | null {
+function addScopedReviewQuestions(report: RuleFacts, context: ReportContext, datedComplete: boolean, add: AddObservation) {
   const start = Date.parse(context.period.startAt)
   const end = Date.parse(context.period.endAt)
   const eligibilityComplete = !context.exclusions.pathPrefixes.length || report.coverage.files === 'complete'
   const reviewedBaseline = report.baseline.status === 'applied'
   const closedPeriod = datedComplete && reviewedBaseline && eligibilityComplete && Date.parse(context.snapshot.capturedAt) >= end
   let longestScheduledGap = null
+  let qualifyingGapShare = null
+  let qualifyingLateShare = null
   const schedule = context.scheduledProjectDates
   if (closedPeriod && schedule && schedule.length >= scopeThresholds.plannedDates && report.timeline.length >= 2) {
     let longest = { count: 0, before: report.timeline[0], after: report.timeline[1] }
@@ -88,7 +87,9 @@ function addScopedReviewQuestions(report: RuleFacts, context: ReportContext, dat
       if (count > longest.count) longest = { count, before, after }
     }
     longestScheduledGap = longest.count
-    if (longest.count >= scopeThresholds.missedDates && longest.count / schedule.length >= scopeThresholds.missedShare) {
+    const gapShare = longest.count / schedule.length
+    if (longest.count >= scopeThresholds.missedDates && gapShare >= scopeThresholds.missedShare) {
+      qualifyingGapShare = gapShare
       const bracket = [longest.before.commitShas.at(-1)!, longest.after.commitShas[0]]
       add('scheduled-gap', 'review_question', `Between dated checkpoints on ${longest.before.date} and ${longest.after.date}, ${longest.count} consecutive planned project dates had no included commit (${longest.count} of ${schedule.length} confirmed dates in the period). For a future project, try recording a checkpoint when a specific change is ready.`, bracket.map(commitSha => ({ commitSha, path: null })))
     }
@@ -96,7 +97,9 @@ function addScopedReviewQuestions(report: RuleFacts, context: ReportContext, dat
 
   if (closedPeriod && report.commits.length >= scopeThresholds.timingCommits) {
     const finalQuarter = report.commits.filter(commit => commit.authoredAt !== null && (Date.parse(commit.authoredAt) - start) * 4 >= (end - start) * 3)
-    if (finalQuarter.length / report.commits.length > scopeThresholds.finalQuarterShare) {
+    const lateShare = finalQuarter.length / report.commits.length
+    if (lateShare > scopeThresholds.finalQuarterShare) {
+      qualifyingLateShare = lateShare
       add('concentration', 'review_question', `${finalQuarter.length} of ${report.commits.length} included commits have author dates in the final quarter of the selected period. For a future project, try recording checkpoints as changes become ready.`, commitEvidence(finalQuarter))
     }
   }
@@ -120,7 +123,12 @@ function addScopedReviewQuestions(report: RuleFacts, context: ReportContext, dat
       }
     }
   }
-  return longestScheduledGap
+  let skipDraftRule: 'scheduled-gap' | 'concentration' | null = null
+  if (qualifyingGapShare !== null && qualifyingLateShare !== null) {
+    const preferGap = qualifyingGapShare >= scopeThresholds.strongMissedShare && qualifyingLateShare < scopeThresholds.strongFinalQuarterShare
+    skipDraftRule = preferGap ? 'concentration' : 'scheduled-gap'
+  }
+  return { longestScheduledGap, skipDraftRule }
 }
 
 function addLegacyReviewQuestions(report: RuleFacts, schedule: string[] | null, active: Set<string>, add: AddObservation): number | null {

@@ -114,6 +114,22 @@ describe('scoped ratio-based workflow rules', () => {
     expect(observation(value, 'concentration')).toBeUndefined()
   })
 
+  it.each([
+    { activeDates: [3, 18, 19, 20], includedRule: 'concentration', omittedRule: 'scheduled-gap' },
+    { activeDates: [6, 6, 18, 19, 20, 21], includedRule: 'scheduled-gap', omittedRule: 'concentration' },
+    { activeDates: [13, 13, 19, 20, 21, 21], includedRule: 'concentration', omittedRule: 'scheduled-gap' },
+  ])('keeps both timing observations but drafts one recommendation ($includedRule)', ({ activeDates, includedRule, omittedRule }) => {
+    const value = input(activeDates.map((day, index) => event(index + 1, day)))
+    value.settings.scheduledProjectDates = schedule
+    const { observations, feedbackDraft } = buildPublicRepositoryBundle(value).overview.ruleFeedback
+    const included = observations.find(item => item.ruleId === includedRule)!
+    const omitted = observations.find(item => item.ruleId === omittedRule)!
+    expect(included.evidence.length).toBeGreaterThan(0)
+    expect(omitted.evidence.length).toBeGreaterThan(0)
+    expect(feedbackDraft).toContain(included.text)
+    expect(feedbackDraft).not.toContain(omitted.text)
+  })
+
   it('measures dominant changes from the same eligible source lines in both parts of the ratio', () => {
     const value = input([
       event(1, 2, 'Add jump movement', [file('src/Main.java', 25, 5), file('build/Main.java', 5_000), file('packages/jam/dist/bundle.js', 5_000), file('src/Slider.generated.ts', 1_000), file('client.min.css', 1_000), file('assets/logo.svg', 1_000), file('yarn.lock', 1_000)]),
@@ -124,6 +140,21 @@ describe('scoped ratio-based workflow rules', () => {
     value.settings.exclusions = { ...value.settings.exclusions, pathPrefixes: ['old-starter/'], commitShas: [sampleSha(4)] }
     expect(observation(value, 'large-change')).toMatchObject({ id: 'rule-large-change', text: expect.stringContaining('30 of 42'), evidence: [{ commitSha: sampleSha(1), path: 'src/Main.java' }] })
     expect(buildPublicRepositoryBundle(value).overview.facts.commits).toHaveLength(3)
+  })
+
+  it('recognizes project source while skipping nested Python environments and Unity package caches', () => {
+    const value = input([
+      event(1, 2, 'Add movement controller', [file('Assets/Movement.cs', 35)]),
+      event(2, 3, 'Add a replay analysis script', [
+        file('tools/replay.py', 20),
+        file('tools/.venv/lib/python3.14/collections.py', 500),
+        file('tools/runtime/lib/python/site-packages/requests/api.py', 2_000),
+        file('game/Library/PackageCache/com.unity.inputsystem/Runtime/Device.cs', 5_000),
+      ]),
+    ])
+    expect(observation(value, 'large-change')).toMatchObject({
+      text: expect.stringContaining('35 of 55'), evidence: [{ commitSha: sampleSha(1), path: 'Assets/Movement.cs' }],
+    })
   })
 
   it.each([[100, 0], [100, 4], [21, 18], [20, 20]])('withholds dominant-change feedback for source changes of %i and %i', (first, second) => {
