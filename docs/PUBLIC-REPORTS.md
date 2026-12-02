@@ -34,9 +34,13 @@ The [v2 contract](REPORT-CONTRACT.md) defines commit count, density, scheduled-d
 
 The starter-history checkbox records a teacher-reviewed exclusion policy, not an automatic starter comparison. Without it the baseline is not established and metric claims remain partial. Explicit supplied commit SHAs, bot logins and file/directory prefixes travel with the report. The collector currently omits merges; student modifications to supplied source are otherwise retained unless explicitly excluded.
 
+## Scoped rule feedback
+
+New repository and contributor reports use ratio-based workflow questions for commit subjects, confirmed project dates, final-quarter concentration and eligible source changes. The [scoped rule contract](REPORT-CONTRACT.md#scoped-coaching-rules-120) defines the thresholds and evidence requirements. A report uses the original feedback generated for that analysis, with any teacher edits stored separately.
+
 ## Rule feedback v1.0.0
 
-`buildRuleFeedback(report)` produces a separate `ruleFeedback` object. The AI `report.interpretation` remains `not_requested`. No model/provider credentials or calls are involved.
+The legacy student-specific `/api/reports/analyze` route uses `buildRuleFeedback(report)` to produce a separate `ruleFeedback` object. The AI `report.interpretation` remains `not_requested`. No model/provider credentials or calls are involved.
 
 | Rule | Trigger and meaning |
 | --- | --- |
