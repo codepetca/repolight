@@ -4,6 +4,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createServiceApi } from '@/lib/service/api'
 import { newApiCredential } from '@/lib/service/auth'
 import { digestJson } from '@/lib/service/http'
+import { createServiceStore } from '@/lib/service/store'
+import type { SqlExecutor } from '@/lib/service/sql-executor'
 import { DEFAULT_SERVICE_LIMITS, type ApiKeyRecord, type ServiceStore, type StoredJob } from '@/lib/service/store-types'
 import { skyHopInput } from '../../fixtures/reports/sky-hop'
 
@@ -64,6 +66,20 @@ beforeEach(() => {
   vi.spyOn(Date, 'now').mockReturnValue(now * 1000)
 })
 afterEach(() => { vi.unstubAllEnvs(); vi.restoreAllMocks() })
+
+describe('UTC rollover during workspace admission', () => {
+  it.each([0, 3])('returns the actionable reset after the statement crosses midnight with %i slots available', async remaining => {
+    const nextReset = '2026-01-03T00:00:00.000Z'
+    const query = vi.fn().mockResolvedValueOnce([{
+      value: { kind: 'limited', reason: 'daily_limit' }, resets_at: resetsAt, answered_at: '2026-01-02T00:00:00.001Z',
+    }]).mockResolvedValueOnce([{ used: 20 - remaining, resets_at: nextReset }])
+    const store = createServiceStore({ query } as SqlExecutor)
+    await expect(store.enqueueAnalysis({ workspaceId: workspace.id, idempotencyKey,
+      request: body.request, requestFingerprint: digestJson(body), clientBinding: body.clientBinding }))
+      .resolves.toEqual({ kind: 'limited', reason: 'daily_limit', resetsAt: remaining === 0 ? nextReset : resetsAt })
+    expect(query).toHaveBeenCalledTimes(2)
+  })
+})
 
 describe('Pika classroom admission proof', () => {
   it.each([false, true])('admits at 100 for an authenticated installation-bound key (managed: %s)', async (managed) => {

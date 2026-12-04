@@ -56,6 +56,15 @@ export function createServiceStore(providedExecutor?: SqlExecutor): ServiceStore
   let executor = providedExecutor
   const db = () => executor ?? (executor = createNeonSqlExecutor(process.env.DATABASE_URL || ''))
   const scalar = async (sql: string, args: unknown[]): Promise<unknown> => (await db().query(sql, args))[0]?.value
+  async function getAnalysisQuota(workspaceId: string, limit: number) {
+    const rows = await db().query(`
+      SELECT CASE WHEN admission_day=to_char(${utcNow}, 'YYYY-MM-DD') THEN admission_count ELSE 0 END AS used,
+        ${nextUtcMidnight} AS resets_at
+      FROM public.rl_workspaces WHERE id=$1
+    `, [analysisIdSchema.parse(workspaceId)])
+    const row = rows[0]
+    return row ? { limit, remaining: Math.max(0, limit - Number(row.used)), resetsAt: timestamp(row.resets_at) } : null
+  }
   const leaseArgs = (lease: { jobId: string; leaseToken: string; leaseGeneration: number }) => [analysisIdSchema.parse(lease.jobId), analysisIdSchema.parse(lease.leaseToken), z.number().int().positive().parse(lease.leaseGeneration)]
   return {
     async rotateManaged(input) {
@@ -98,22 +107,25 @@ export function createServiceStore(providedExecutor?: SqlExecutor): ServiceStore
       if (!rows[0]) return null
       return { ...keyMetadata(rows[0]), secretHash: String(rows[0].secret_hash), customerRef: String(rows[0].customer_ref), ownerUserId: rows[0].owner_user_id == null ? null : String(rows[0].owner_user_id) } satisfies ApiKeyRecord
     },
-    async getAnalysisQuota(workspaceId, limit) {
-      const rows = await db().query(`
-        SELECT CASE WHEN admission_day=to_char(${utcNow}, 'YYYY-MM-DD') THEN admission_count ELSE 0 END AS used,
-          ${nextUtcMidnight} AS resets_at
-        FROM public.rl_workspaces WHERE id=$1
-      `, [analysisIdSchema.parse(workspaceId)])
-      const row = rows[0]
-      return row ? { limit, remaining: Math.max(0, limit - Number(row.used)), resetsAt: timestamp(row.resets_at) } : null
-    },
+    getAnalysisQuota,
     async enqueueAnalysis(input) {
       const limits = { ...DEFAULT_SERVICE_LIMITS, ...input.limits }
-      const rows = await db().query(`SELECT public.rl_enqueue_analysis($1,$2,$3,$4::jsonb,$5,$6::jsonb,$7,$8,$9,$10) AS value,
-        ${nextUtcMidnight} AS resets_at`, [...analysisRequestArgs(input), limits.dailyAdmissions, limits.queuedPerWorkspace, limits.maxAttempts, limits.jobLifetimeSeconds])
-      const value = rows[0].value as Row
+      const [outcome] = await db().query(`
+        WITH admission AS MATERIALIZED (
+          SELECT public.rl_enqueue_analysis($1,$2,$3,$4::jsonb,$5,$6::jsonb,$7,$8,$9,$10) AS value
+        )
+        SELECT value, ${nextUtcMidnight} AS resets_at, clock_timestamp() AS answered_at FROM admission
+      `, [...analysisRequestArgs(input), limits.dailyAdmissions, limits.queuedPerWorkspace, limits.maxAttempts, limits.jobLifetimeSeconds])
+      const value = outcome.value as Row
       if (value.kind === 'accepted' || value.kind === 'replayed') return { kind: value.kind, job: job(value.job as Row) }
-      if (value.kind === 'limited' && value.reason === 'daily_limit') return { kind: 'limited', reason: 'daily_limit', resetsAt: timestamp(rows[0].resets_at) }
+      if (value.kind === 'limited' && value.reason === 'daily_limit') {
+        const resetsAt = timestamp(outcome.resets_at)
+        // If admission crossed midnight, read the current day again. A teacher
+        // can resume at the elapsed boundary if capacity has already returned.
+        const current = resetsAt <= timestamp(outcome.answered_at)
+          ? await getAnalysisQuota(input.workspaceId, limits.dailyAdmissions) : null
+        return { kind: 'limited', reason: 'daily_limit', resetsAt: current?.remaining === 0 ? current.resetsAt : resetsAt }
+      }
       return value as Exclude<EnqueueAnalysisResult, { job: StoredJob }>
     },
     async replayAnalysis(input) {
