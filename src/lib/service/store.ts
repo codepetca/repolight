@@ -7,6 +7,8 @@ import { DEFAULT_SERVICE_LIMITS, type ApiKeyMetadata, type ApiKeyRecord, type En
 import { storedAnalysisRequestSchema } from './zero-jam-contract'
 
 type Row = Record<string, unknown>
+const utcNow = "statement_timestamp() AT TIME ZONE 'UTC'"
+const nextUtcMidnight = `(date_trunc('day', ${utcNow}) + interval '1 day') AT TIME ZONE 'UTC'`
 const timestamp = (value: unknown): string => new Date(value instanceof Date ? value.getTime() : String(value)).toISOString()
 const nullableTime = (value: unknown): string | null => value == null ? null : timestamp(value)
 function workspace(row: Row): WorkspaceRecord {
@@ -96,10 +98,22 @@ export function createServiceStore(providedExecutor?: SqlExecutor): ServiceStore
       if (!rows[0]) return null
       return { ...keyMetadata(rows[0]), secretHash: String(rows[0].secret_hash), customerRef: String(rows[0].customer_ref), ownerUserId: rows[0].owner_user_id == null ? null : String(rows[0].owner_user_id) } satisfies ApiKeyRecord
     },
+    async getAnalysisQuota(workspaceId, limit) {
+      const rows = await db().query(`
+        SELECT CASE WHEN admission_day=to_char(${utcNow}, 'YYYY-MM-DD') THEN admission_count ELSE 0 END AS used,
+          ${nextUtcMidnight} AS resets_at
+        FROM public.rl_workspaces WHERE id=$1
+      `, [analysisIdSchema.parse(workspaceId)])
+      const row = rows[0]
+      return row ? { limit, remaining: Math.max(0, limit - Number(row.used)), resetsAt: timestamp(row.resets_at) } : null
+    },
     async enqueueAnalysis(input) {
       const limits = { ...DEFAULT_SERVICE_LIMITS, ...input.limits }
-      const value = await scalar(`SELECT public.rl_enqueue_analysis($1,$2,$3,$4::jsonb,$5,$6::jsonb,$7,$8,$9,$10) AS value`, [...analysisRequestArgs(input), limits.dailyAdmissions, limits.queuedPerWorkspace, limits.maxAttempts, limits.jobLifetimeSeconds]) as Row
+      const rows = await db().query(`SELECT public.rl_enqueue_analysis($1,$2,$3,$4::jsonb,$5,$6::jsonb,$7,$8,$9,$10) AS value,
+        ${nextUtcMidnight} AS resets_at`, [...analysisRequestArgs(input), limits.dailyAdmissions, limits.queuedPerWorkspace, limits.maxAttempts, limits.jobLifetimeSeconds])
+      const value = rows[0].value as Row
       if (value.kind === 'accepted' || value.kind === 'replayed') return { kind: value.kind, job: job(value.job as Row) }
+      if (value.kind === 'limited' && value.reason === 'daily_limit') return { kind: 'limited', reason: 'daily_limit', resetsAt: timestamp(rows[0].resets_at) }
       return value as Exclude<EnqueueAnalysisResult, { job: StoredJob }>
     },
     async replayAnalysis(input) {

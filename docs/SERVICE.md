@@ -27,13 +27,14 @@ Local verification can use a deliberately disposable PostgreSQL fixture through 
 
 ## Authentication and contract 1.0
 
-All JSON envelopes use `schemaVersion: "1.0"`; executable schemas live in `src/lib/service/contract.ts`. Requests/responses are bounded and errors expose `{error:{code}}`. Responses use `Cache-Control: no-store`. Cookie mutations require the configured same origin; keys use Bearer authentication and never a session cookie at the same time.
+Versioned JSON envelopes use `schemaVersion: "1.0"`. Executable schemas live in `src/lib/service/contract.ts`. Requests and responses are bounded and errors expose `{error:{code}}`, with `error.resetsAt` for the daily admission limit on `/api/v2/analyses`. Responses use `Cache-Control: no-store`. Cookie mutations require the configured same origin. Keys use Bearer authentication without a session cookie.
 
 | Operation | Behavior |
 | --- | --- |
 | `GET /api/v2/workspace` | Current session owner's workspace; no implicit write. |
 | `POST /api/v2/workspace` with `{}` | Explicitly initialize the owner's workspace. |
 | `POST /api/v2/analyses` | Body `{schemaVersion:"1.0",request,clientBinding?}` plus `Idempotency-Key`; returns 202 with `AnalysisStatus`. |
+| `GET /api/v2/analysis-quota` | `analyses:create` bearer only. Returns `{limit,remaining,resetsAt}` for that workspace and request's allowance. |
 | `GET /api/v2/analyses` | Latest 50 authorized statuses in `{analyses}`. |
 | `GET /api/v2/analyses/{id}` | Status, fingerprint, optional client binding, attempt count and safe error code. |
 | `GET /api/v2/analyses/{id}/result` | Completed immutable `AnalysisResult`; pending returns 409. |
@@ -51,6 +52,10 @@ Integration keys have `analyses:create` and/or `analyses:read` scope. New keys m
 ## Queue and evidence guarantees
 
 Default limits are 20 admissions per workspace per UTC day, five queued jobs per workspace, one running job per workspace, two running globally, three attempts and a 24-hour job lifetime. Replaying the same workspace idempotency key and canonical request returns the original job; changing its request returns conflict. These limits are enforced atomically in PostgreSQL, including concurrent requests/claims.
+
+Active Pika Pro or Max classrooms can admit up to 100 new public-repository analyses per RepoLight workspace per UTC day. Pika's server verifies entitlement and signs each qualifying request. Both allowances use the same workspace counter. Admissions with a Pika proof count toward the ordinary workspace allowance as well. Exact replays, report reads and quota preflights do not spend admissions. The preflight reads the database counter at request time, and a later admission can still be limited if another request claims the remaining capacity. An admission rejected by the daily limit returns 429 with `{error:{code:"daily_limit",resetsAt}}`. `resetsAt` is the next midnight UTC as an ISO instant. A full queue still returns 429 with `{error:{code:"queue_limit"}}`.
+
+To enable the Pika allowance, set the same `REPOLIGHT_PIKA_QUOTA_SECRET` on Pika and the RepoLight web runtime. Use 32 random bytes in canonical unpadded base64url (43 characters). The `x-repolight-pika-classroom-quota` header takes the form `1.<expiresUnixSeconds>.<lowercaseHexHmacSha256>` and must accompany an authenticated installation-bound `analyses:create` bearer. Sign the UTF-8 bytes of `JSON.stringify(['pika-classroom-quota-v1', workspaceRef, installationRef, keyId, idempotencyKey, requestFingerprint, expiresUnixSeconds])` using the decoded secret bytes. The expiration must be 1–120 seconds ahead at verification. For create, sign the canonical request fingerprint RepoLight uses for `AnalysisStatus` and the exact `Idempotency-Key`. For preflight, sign the literal `quota` as `idempotencyKey` and the empty string as `requestFingerprint`. Missing configuration and missing, invalid or expired proofs use the ordinary allowance. The Zero Game Jam endpoint retains its existing allowance and error body.
 
 Claims carry a token, generation and expiry. Every worker mutation is fenced; heartbeat failure aborts collection. Expired claims recover within attempt/deadline limits. Revoked/expired creation keys prevent new claims and completion. A worker pins the first public branch SHA before fetching history and reuses it on retry, preserving snapshot provenance even if the branch advances. Collection has request/byte/time budgets and safe upstream error codes. Reports exceeding 8,000,000 serialized bytes fail rather than returning a truncated valid-looking result.
 

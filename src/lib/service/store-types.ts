@@ -33,6 +33,7 @@ export const DEFAULT_SERVICE_LIMITS: ServiceLimits = {
   dailyAdmissions: 20, queuedPerWorkspace: 5, runningPerWorkspace: 1,
   runningGlobal: 2, maxAttempts: 3, jobLifetimeSeconds: 86_400,
 }
+export interface AnalysisQuota { limit: number; remaining: number; resetsAt: string }
 export interface EnqueueAnalysisInput {
   workspaceId: string; createdByKeyId?: string | null; idempotencyKey: string;
   request: PublicRepositoryRequest; requestFingerprint: string;
@@ -45,7 +46,8 @@ export type EnqueueAnalysisResult =
   | { kind: 'conflict' }
   | { kind: 'unauthorized' }
   | { kind: 'subject_erased' }
-  | { kind: 'limited'; reason: 'daily_limit' | 'queue_limit' }
+  | { kind: 'limited'; reason: 'daily_limit'; resetsAt: string }
+  | { kind: 'limited'; reason: 'queue_limit' }
 export type ReplayAnalysisResult = Exclude<EnqueueAnalysisResult, { kind: 'accepted' | 'limited' }> | { kind: 'unavailable' }
 export interface LeaseIdentity { jobId: string; leaseToken: string; leaseGeneration: number }
 export interface ServiceStore {
@@ -58,6 +60,7 @@ export interface ServiceStore {
   listApiKeys(workspaceId: string): Promise<ApiKeyMetadata[]>;
   revokeApiKey(workspaceId: string, keyId: string): Promise<boolean>;
   findApiKey(keyId: string): Promise<ApiKeyRecord | null>;
+  getAnalysisQuota(workspaceId: string, limit: number): Promise<AnalysisQuota | null>;
   enqueueAnalysis(input: EnqueueAnalysisInput): Promise<EnqueueAnalysisResult>;
   replayAnalysis(input: EnqueueAnalysisInput): Promise<ReplayAnalysisResult>;
   getJob(workspaceId: string, jobId: string): Promise<StoredJob | null>;
