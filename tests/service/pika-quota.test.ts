@@ -79,6 +79,15 @@ describe('UTC rollover during workspace admission', () => {
       .resolves.toEqual({ kind: 'limited', reason: 'daily_limit', resetsAt: remaining === 0 ? nextReset : resetsAt })
     expect(query).toHaveBeenCalledTimes(2)
   })
+  it('keeps a confirmed daily denial when the rollover quota read fails', async () => {
+    const query = vi.fn().mockResolvedValueOnce([{
+      value: { kind: 'limited', reason: 'daily_limit' }, resets_at: resetsAt, answered_at: '2026-01-02T00:00:00.001Z',
+    }]).mockRejectedValueOnce(new Error('database read unavailable'))
+    const store = createServiceStore({ query } as SqlExecutor)
+    await expect(store.enqueueAnalysis({ workspaceId: workspace.id, idempotencyKey,
+      request: body.request, requestFingerprint: digestJson(body), clientBinding: body.clientBinding }))
+      .resolves.toEqual({ kind: 'limited', reason: 'daily_limit', resetsAt })
+  })
 })
 
 describe('Pika classroom admission proof', () => {

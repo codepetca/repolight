@@ -123,7 +123,7 @@ export function createServiceStore(providedExecutor?: SqlExecutor): ServiceStore
         // If admission crossed midnight, read the current day again. A teacher
         // can resume at the elapsed boundary if capacity has already returned.
         const current = resetsAt <= timestamp(outcome.answered_at)
-          ? await getAnalysisQuota(input.workspaceId, limits.dailyAdmissions) : null
+          ? await getAnalysisQuota(input.workspaceId, limits.dailyAdmissions).catch(() => null) : null
         return { kind: 'limited', reason: 'daily_limit', resetsAt: current?.remaining === 0 ? current.resetsAt : resetsAt }
       }
       return value as Exclude<EnqueueAnalysisResult, { job: StoredJob }>
