@@ -3,6 +3,7 @@ import { makeRepositoryTarget } from '@/lib/engine/repo'
 import { connectionMetadataSchema, analysisIdSchema, analysisResultSchema, erasureRequestSchema, erasureReceiptSchema, createAnalysisRequestSchema, feedbackEditRequestSchema, serviceRefSchema, toAnalysisStatus } from './contract'
 import { authenticateService, newApiCredential, safeApiKeyMetadata, type ReadSession, type ServicePrincipal } from './auth'
 import { digestJson, readServiceJson, serviceHandle, serviceJson, ServiceHttpError } from './http'
+import { analysisDailyLimit } from './pika-quota'
 import type { ServiceStore, StoredJob } from './store-types'
 import { createZeroJamApi } from './zero-jam-api'
 
@@ -39,17 +40,29 @@ export function createServiceApi(store: ServiceStore, readSession: ReadSession) 
       if (!idempotencyKey || !/^[A-Za-z0-9._~-]{1,128}$/.test(idempotencyKey)) throw new ServiceHttpError('idempotency_key_required', 400)
       if (principal.kind === 'key' && (principal.installationRef !== (body.clientBinding?.installationRef ?? null))) throw new ServiceHttpError('installation_binding_mismatch', 403)
       const input = { workspaceId: principal.workspace.id, createdByKeyId: principal.kind === 'key' ? principal.keyId : null, idempotencyKey, request: body.request, requestFingerprint: digestJson(body), clientBinding: body.clientBinding ?? null }
-      const result = allowAdmission ? await store.enqueueAnalysis(input) : await store.replayAnalysis(input)
+      const result = allowAdmission
+        ? await store.enqueueAnalysis({ ...input, limits: { dailyAdmissions: analysisDailyLimit(request, principal, idempotencyKey, input.requestFingerprint) } })
+        : await store.replayAnalysis(input)
       if (result.kind === 'unavailable') throw new ServiceHttpError('service_not_configured', 503)
       if (result.kind === 'subject_erased') throw new ServiceHttpError('subject_erased', 410)
       if (result.kind === 'conflict') throw new ServiceHttpError('idempotency_conflict', 409)
       if (result.kind === 'unauthorized') throw new ServiceHttpError('unauthorized', 401)
-      if (result.kind === 'limited') throw new ServiceHttpError(result.reason, 429)
+      if (result.kind === 'limited') {
+        if (result.reason === 'daily_limit') return serviceJson({ error: { code: result.reason, resetsAt: result.resetsAt } }, 429)
+        throw new ServiceHttpError(result.reason, 429)
+      }
       if (result.kind === 'accepted' && options.scheduleWake) {
         try { options.scheduleWake() }
         catch { console.warn('Analysis was queued but its immediate worker wake could not be scheduled.') }
       }
       return serviceJson(toAnalysisStatus(result.job), 202)
+    }),
+    analysisQuota: (request: Request) => serviceHandle(async () => {
+      const principal = await authenticateService(request, store, async () => null, { scope: 'analyses:create' })
+      const limit = analysisDailyLimit(request, principal, 'quota', '')
+      const quota = await store.getAnalysisQuota(principal.workspace.id, limit)
+      if (!quota) throw new ServiceHttpError('unauthorized', 401)
+      return serviceJson(quota)
     }),
     list: (request: Request) => serviceHandle(async () => {
       const principal = await authenticateService(request, store, readSession, { scope: 'analyses:read' })

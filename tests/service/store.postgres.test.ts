@@ -118,7 +118,30 @@ describe.skipIf(!target)('durable service store against disposable PostgreSQL', 
     const first = await enqueue(b, 'daily-one', { limits: { dailyAdmissions: 1 } })
     expect(first.kind).toBe('accepted')
     expect((await enqueue(b, 'daily-one', { limits: { dailyAdmissions: 1 } })).kind).toBe('replayed')
-    expect(await enqueue(b, 'daily-two', { limits: { dailyAdmissions: 1 } })).toEqual({ kind: 'limited', reason: 'daily_limit' })
+    expect(await enqueue(b, 'daily-two', { limits: { dailyAdmissions: 1 } })).toEqual({ kind: 'limited', reason: 'daily_limit', resetsAt: (await store.getAnalysisQuota(b.id, 1))?.resetsAt })
+  })
+  it('shares the UTC workspace counter across ordinary and classroom admissions', async () => {
+    const midnight = (await store.getAnalysisQuota(a.id, 20))?.resetsAt
+    expect(midnight).toMatch(/T00:00:00\.000Z$/)
+    await pool.query(`UPDATE public.rl_workspaces SET admission_day='2000-01-01', admission_count=100 WHERE id=$1`, [a.id])
+    expect(await store.getAnalysisQuota(a.id, 20)).toEqual({ limit: 20, remaining: 20, resetsAt: midnight })
+    expect((await enqueue(a, 'first-ordinary')).kind).toBe('accepted')
+    const classroom = { limits: { dailyAdmissions: 100 } }
+    expect(await store.getAnalysisQuota(a.id, 100)).toEqual({ limit: 100, remaining: 99, resetsAt: midnight })
+
+    await pool.query(`UPDATE public.rl_workspaces SET admission_count=20 WHERE id=$1`, [a.id])
+    expect(await enqueue(a)).toEqual({ kind: 'limited', reason: 'daily_limit', resetsAt: midnight })
+    expect((await enqueue(a, 'first-classroom', classroom)).kind).toBe('accepted')
+    expect(await store.getAnalysisQuota(a.id, 20)).toEqual({ limit: 20, remaining: 0, resetsAt: midnight })
+    expect(await store.getAnalysisQuota(a.id, 100)).toEqual({ limit: 100, remaining: 79, resetsAt: midnight })
+
+    await pool.query(`UPDATE public.rl_workspaces SET admission_count=99 WHERE id=$1`, [a.id])
+    const raced = await Promise.all(Array.from({ length: 8 }, () => enqueue(a, randomUUID(), classroom)))
+    expect(raced.filter(value => value.kind === 'accepted')).toHaveLength(1)
+    expect(raced.filter(value => value.kind === 'limited')).toEqual(Array.from({ length: 7 }, () => ({ kind: 'limited', reason: 'daily_limit', resetsAt: midnight })))
+    expect((await enqueue(a, 'first-classroom')).kind).toBe('replayed')
+    expect(await store.getAnalysisQuota(a.id, 100)).toEqual({ limit: 100, remaining: 0, resetsAt: midnight })
+    expect(await store.getAnalysisQuota(b.id, 20)).toEqual({ limit: 20, remaining: 20, resetsAt: midnight })
   })
   it('limits authorized installation jobs after filtering even behind 50 newer foreign jobs', async () => {
     const binding = { installationRef: 'mine', subjectRef: 'submission', sourceRevisionRef: 'r1' }

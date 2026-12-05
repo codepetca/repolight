@@ -13,6 +13,7 @@ services:
       APP_ORIGIN: ${APP_ORIGIN:?Set the public HTTPS application origin}
       SESSION_SECRET: ${SESSION_SECRET:?Set a random session secret of at least 32 characters}
       DATABASE_URL: ${DATABASE_URL:?Set the intended Neon database URL}
+      REPOLIGHT_PIKA_QUOTA_SECRET: ${REPOLIGHT_PIKA_QUOTA_SECRET:-}
     security_opt:
       - no-new-privileges:true
     cap_drop:
