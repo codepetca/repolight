@@ -91,12 +91,12 @@ describe('UTC rollover during workspace admission', () => {
 })
 
 describe('Pika classroom admission proof', () => {
-  it.each([false, true])('admits at 100 for an authenticated installation-bound key (managed: %s)', async (managed) => {
+  it.each([false, true])('admits at 200 for an authenticated installation-bound key (managed: %s)', async (managed) => {
     const fixture = setup()
     if (managed) fixture.key.ownerUserId = null
     expect((await fixture.api.create(fixture.createRequest(fixture.proof()))).status).toBe(202)
-    expect(fixture.effectiveLimit()).toBe(100)
-    expect(fixture.enqueueAnalysis.mock.lastCall?.[0].limits).toEqual({ dailyAdmissions: 100 })
+    expect(fixture.effectiveLimit()).toBe(200)
+    expect(fixture.enqueueAnalysis.mock.lastCall?.[0].limits).toEqual({ dailyAdmissions: 200 })
   })
 
   it('keeps the ordinary allowance for unconfigured or invalid proofs', async () => {
@@ -149,10 +149,10 @@ describe('Pika classroom admission proof', () => {
     const quota = await fixture.api.analysisQuota(fixture.quotaRequest(signedQuota))
     expect(quota.status).toBe(200)
     expect(quota.headers.get('cache-control')).toBe('no-store')
-    expect(await quota.json()).toEqual({ limit: 100, remaining: 99, resetsAt })
+    expect(await quota.json()).toEqual({ limit: 200, remaining: 199, resetsAt })
     const ordinary = await fixture.api.analysisQuota(fixture.quotaRequest(fixture.proof()))
     expect(await ordinary.json()).toEqual({ limit: 20, remaining: 19, resetsAt })
-    expect(fixture.getAnalysisQuota.mock.calls).toEqual([[workspace.id, 100], [workspace.id, 20]])
+    expect(fixture.getAnalysisQuota.mock.calls).toEqual([[workspace.id, 200], [workspace.id, 20]])
     expect((await fixture.api.analysisQuota(fixture.quotaRequest(signedQuota, ''))).status).toBe(401)
     fixture.key.scopes = ['analyses:read']
     expect((await fixture.api.analysisQuota(fixture.quotaRequest(signedQuota))).status).toBe(403)
