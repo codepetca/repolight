@@ -2,7 +2,7 @@ import { createHmac, timingSafeEqual } from 'node:crypto'
 import type { ServicePrincipal } from './auth'
 import { DEFAULT_SERVICE_LIMITS } from './store-types'
 
-const PIKA_CLASSROOM_DAILY_LIMIT = 100
+const PIKA_CLASSROOM_DAILY_LIMIT = 200
 const proofPattern = /^1\.([1-9][0-9]{0,11})\.([0-9a-f]{64})$/
 
 export function analysisDailyLimit(request: Request, principal: ServicePrincipal, idempotencyKey: string, requestFingerprint: string): number {
